@@ -137,6 +137,7 @@
       <option value="lt50">Below 50%</option>
       <option value="zero">0% (never attended)</option>
     </select>
+    <label class="hint" style="display:flex;align-items:center;gap:6px;white-space:nowrap"><input type="checkbox" id="hideZero"> Hide 0%</label>
     <button class="ghost adminonly" id="importBtn" type="button">Import screenshots</button>
     <button class="ghost" id="exportCsv" type="button">Export CSV</button>
     <button class="ghost adminonly" id="backup" type="button">Backup file</button>
@@ -243,7 +244,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
     if (CLOUD) {
       try {
         var u = JSON.parse(localStorage.getItem(UIKEY));
-        if (u) { state.view = u.view || state.view; state.week = u.week || "latest"; state.typeFilter = u.typeFilter || "all"; }
+        if (u) { state.view = u.view || state.view; state.week = u.week || "latest"; state.typeFilter = u.typeFilter || "all"; state.hideZero = !!u.hideZero; }
       } catch (e) {}
       migrate();
       return;
@@ -262,7 +263,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
   }
   function save() {
     if (!CLOUD) { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} return; }
-    try { localStorage.setItem(UIKEY, JSON.stringify({ view: state.view, week: state.week, typeFilter: state.typeFilter })); } catch (e) {}
+    try { localStorage.setItem(UIKEY, JSON.stringify({ view: state.view, week: state.week, typeFilter: state.typeFilter, hideZero: !!state.hideZero })); } catch (e) {}
     syncUp();
   }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -326,7 +327,10 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
       if (f === "zero") return a100 === 0;
       return true;
     }
-    var list = state.players.filter(function (p) { return (!q || p.name.toLowerCase().indexOf(q) !== -1) && attOk(p); });
+    var list = state.players.filter(function (p) {
+      if (state.hideZero && attended(p, bosses) === 0) return false;
+      return (!q || p.name.toLowerCase().indexOf(q) !== -1) && attOk(p);
+    });
     var m = $("sort").value;
     if (m === "name") list.sort(function (a, b) { return a.name.localeCompare(b.name); });
     if (m === "pctDesc") list.sort(function (a, b) { return pct(b, bosses) - pct(a, bosses) || a.name.localeCompare(b.name); });
@@ -408,6 +412,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
 
   function render() {
     renderSelects();
+    $("hideZero").checked = !!state.hideZero;
     var root = $("tableWrap");
     if (!state.players.length || !state.bosses.length) {
       var emptyMsg = (CLOUD && !cloud.loaded) ? "Loading attendance…" : (canEdit ? "Add at least one player and one boss to start tracking." : "No attendance has been posted yet.");
@@ -420,7 +425,8 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
       var bosses = shownBosses(t);
       var players = visiblePlayers(bosses);
       var avg = state.players.length ? state.players.reduce(function (s, p) { return s + pct(p, bosses); }, 0) / state.players.length : 0;
-      var meta = bosses.length ? bosses.length + ' bosses · average attendance ' + avg.toFixed(1) + '%' : '';
+      var zeroN = state.hideZero ? state.players.filter(function (p) { return attended(p, bosses) === 0; }).length : 0;
+      var meta = bosses.length ? bosses.length + ' bosses · average attendance ' + avg.toFixed(1) + '%' + (zeroN ? ' · ' + zeroN + ' players at 0% hidden' : '') : '';
       return '<section class="typeblock"><h2>' + t + '<span class="meta">' + meta + '</span></h2><div class="wrap">' +
         (bosses.length ? (players.length ? buildTable(bosses, players) : '<div class="empty">No players match this filter.</div>') : '<div class="empty">No ' + t + ' bosses in this week.</div>') +
         '</div></section>';
@@ -505,6 +511,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
   $("view").addEventListener("change", function () { state.view = $("view").value; save(); render(); });
   $("search").addEventListener("input", render);
   $("sort").addEventListener("change", render);
+  $("hideZero").addEventListener("change", function () { state.hideZero = $("hideZero").checked; save(); render(); });
   $("attFilter").addEventListener("change", function () {
     if ($("attFilter").value !== "all") $("sort").value = "pctDesc";
     render();
@@ -561,7 +568,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
   $("reset").addEventListener("click", function () {
     if (!window.confirm("Delete ALL players, bosses and check marks?")) return;
     state.bosses.forEach(removeBossShots);
-    state = { players: [], bosses: [], marks: {}, weekStart: state.weekStart, view: state.view, week: "latest", typeFilter: state.typeFilter };
+    state = { players: [], bosses: [], marks: {}, weekStart: state.weekStart, view: state.view, week: "latest", typeFilter: state.typeFilter, hideZero: state.hideZero };
     save(); render();
   });
 
