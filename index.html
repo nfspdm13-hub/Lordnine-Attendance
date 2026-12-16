@@ -58,6 +58,7 @@
   .modalbox h2 { margin: 0 0 2px; font-size: 1.3rem; }
   .drop { border: 2px dashed var(--line); border-radius: 10px; padding: 22px; text-align: center; color: var(--muted); margin: 10px 0; }
   .drop.over { border-color: var(--accent); color: var(--ink); }
+  #saPreview { max-width: 100%; max-height: 260px; display: block; margin: 8px auto; border-radius: 6px; border: 1px solid var(--line); }
   #preview { max-width: 100%; max-height: 220px; display: block; margin: 8px auto; border-radius: 6px; border: 1px solid var(--line); }
   .mrow { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .mrow input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
@@ -184,7 +185,24 @@
     </div>
   </div>
 </div>
-<input id="shotFile" type="file" accept="image/*" hidden>
+<div class="modal" id="saModal" hidden role="dialog" aria-modal="true" aria-labelledby="saTitle">
+  <div class="modalbox">
+    <h2 id="saTitle">Add a screenshot to a boss</h2>
+    <label for="saBossSel" class="hint">Boss</label>
+    <select id="saBossSel"></select>
+    <div class="drop" id="saDrop" tabindex="0">
+      Paste a screenshot (Ctrl+V), drop an image here, or
+      <button class="ghost small" id="saPick" type="button">choose a file</button>
+      <input id="saFile" type="file" accept="image/*" hidden>
+    </div>
+    <img id="saPreview" alt="Screenshot preview" hidden>
+    <p class="stats" id="saStatus" aria-live="polite"></p>
+    <div class="mActions">
+      <button id="saSave" type="button" hidden>Save screenshot</button>
+      <button class="ghost" id="saClose" type="button">Close</button>
+    </div>
+  </div>
+</div>
 
 <script>
 /* ===== ONLINE SETUP =====
@@ -447,7 +465,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
     var id = b.getAttribute("data-id"), act = b.getAttribute("data-act");
     if (act === "import") { openImport(id); return; }
     if (act === "viewShot") { openShot(id); return; }
-    if (act === "addShot") { $("shotFile").setAttribute("data-boss", id); $("shotFile").click(); return; }
+    if (act === "addShot") { openAddShot(id); return; }
     if (act === "delPlayer") {
       var p = state.players.filter(function (x) { return x.id === id; })[0];
       if (!p || !window.confirm("Delete " + p.name + " and their attendance?")) return;
@@ -844,14 +862,66 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
   $("shotClose").addEventListener("click", closeShot);
   $("shotModal").addEventListener("click", function (e) { if (e.target === $("shotModal")) closeShot(); });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !$("shotModal").hidden) closeShot(); });
-  $("shotReplace").addEventListener("click", function () { $("shotFile").setAttribute("data-boss", shotView.id || ""); $("shotFile").click(); });
-  $("shotFile").addEventListener("change", async function (e) {
-    var f = e.target.files[0], id = e.target.getAttribute("data-boss");
-    e.target.value = "";
-    if (!f || !id) return;
-    if (!/^image\//.test(f.type)) { window.alert("Please choose an image file."); return; }
-    var ok = await saveShot(id, f);
-    if (ok && shotView.id === id && !$("shotModal").hidden) openShot(id);
+  $("shotReplace").addEventListener("click", function () { var id = shotView.id; closeShot(); if (id) openAddShot(id); });
+
+  /* Add / replace a screenshot: paste, drag and drop, or choose a file */
+  var sa = { bossId: null, file: null, url: null, busy: false };
+  function saHasShot() { var b = bossById(sa.bossId); return !!(b && b.shot); }
+  function saNote() {
+    if (!sa.file) return "";
+    return saHasShot() ? "This boss already has a screenshot. Saving will replace it." : "Ready. Click Save screenshot.";
+  }
+  function openAddShot(bossId) {
+    if (!bossById(bossId)) return;
+    sa.bossId = bossId; sa.file = null; sa.busy = false;
+    if (sa.url) { URL.revokeObjectURL(sa.url); sa.url = null; }
+    $("saBossSel").innerHTML = state.bosses.slice().sort(function (p1, p2) { return (p2.date || "").localeCompare(p1.date || ""); }).map(function (x) {
+      return '<option value="' + x.id + '">' + esc(x.type + " · " + x.name + (x.date ? " · " + x.date : "") + (x.shot ? " (has a screenshot)" : "")) + '</option>';
+    }).join("");
+    $("saBossSel").value = bossId;
+    $("saPreview").hidden = true; $("saSave").hidden = true; $("saSave").disabled = false; $("saStatus").textContent = "";
+    $("saModal").hidden = false; $("saDrop").focus();
+  }
+  function closeAddShot() {
+    $("saModal").hidden = true; sa.bossId = null; sa.file = null; sa.busy = false;
+    if (sa.url) { URL.revokeObjectURL(sa.url); sa.url = null; }
+  }
+  function chooseShotFile(file) {
+    if (sa.busy) return;
+    if (!file || !/^image\//.test(file.type)) { $("saStatus").textContent = "Please choose an image file."; return; }
+    if (sa.url) URL.revokeObjectURL(sa.url);
+    sa.file = file; sa.url = URL.createObjectURL(file);
+    $("saPreview").src = sa.url; $("saPreview").hidden = false; $("saSave").hidden = false;
+    $("saStatus").textContent = saNote();
+  }
+  $("saBossSel").addEventListener("change", function () { sa.bossId = $("saBossSel").value; $("saStatus").textContent = saNote(); });
+  $("saPick").addEventListener("click", function () { $("saFile").click(); });
+  $("saFile").addEventListener("change", function (e) { chooseShotFile(e.target.files[0]); e.target.value = ""; });
+  $("saClose").addEventListener("click", closeAddShot);
+  $("saModal").addEventListener("click", function (e) { if (e.target === $("saModal")) closeAddShot(); });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !$("saModal").hidden) closeAddShot(); });
+  document.addEventListener("paste", function (e) {
+    if ($("saModal").hidden) return;
+    var items = (e.clipboardData && e.clipboardData.items) || [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].type.indexOf("image") === 0) { e.preventDefault(); chooseShotFile(items[i].getAsFile()); return; }
+    }
+  });
+  ["dragenter", "dragover"].forEach(function (ev) {
+    $("saModal").addEventListener(ev, function (e) { e.preventDefault(); $("saDrop").classList.add("over"); });
+  });
+  ["dragleave", "drop"].forEach(function (ev) {
+    $("saModal").addEventListener(ev, function (e) { e.preventDefault(); $("saDrop").classList.remove("over"); });
+  });
+  $("saModal").addEventListener("drop", function (e) {
+    if (e.dataTransfer && e.dataTransfer.files.length) chooseShotFile(e.dataTransfer.files[0]);
+  });
+  $("saSave").addEventListener("click", async function () {
+    if (!sa.file || !sa.bossId || sa.busy) return;
+    sa.busy = true; $("saSave").disabled = true; $("saStatus").textContent = "Saving…";
+    var ok = await saveShot(sa.bossId, sa.file);
+    sa.busy = false;
+    if (ok) closeAddShot(); else { $("saSave").disabled = false; $("saStatus").textContent = "Not saved. You can try again."; }
   });
   $("shotDelete").addEventListener("click", function () {
     var b = bossById(shotView.id);
