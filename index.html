@@ -22,7 +22,7 @@
   .controls { display: flex; flex-wrap: wrap; gap: 12px; }
   .controls > div { flex: 1 1 260px; display: grid; gap: 6px; align-content: start; }
   label { font-size: .85rem; color: var(--muted); }
-  input[type=text], input[type=date], textarea, select {
+  input[type=text], input[type=date], input[type=number], textarea, select {
     font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
     border-radius: 6px; padding: 8px 10px; width: 100%;
   }
@@ -78,6 +78,13 @@
   body.readonly .adminonly { display: none !important; }
   .empty { padding: 26px; text-align: center; color: var(--muted); }
   details summary { cursor: pointer; color: var(--accent); }
+  .rankgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+  .rankgrid label.sel { display: grid; gap: 2px; }
+  td.money, th.money { text-align: right; font-variant-numeric: tabular-nums; }
+  #payroll h2 { margin: 0 0 4px; font-size: 1.25rem; }
+  .paytype { margin: 20px 0; }
+  .paytype h3 { font-size: 1.1rem; margin: 0 0 6px; }
+  .paytype h3 .meta { font-size: .85rem; font-weight: normal; color: var(--muted); margin-left: 8px; }
 </style>
 </head>
 <body>
@@ -147,6 +154,50 @@
   <p class="stats" id="stats"></p>
 
   <div id="tableWrap"></div>
+
+  <section class="panel" id="payroll" style="margin-top:24px">
+    <h2>Payroll</h2>
+    <p class="hint">Each boss type has its own sales and its own top 10. For each type, the special dividends (top 10 and admins) are taken off that type's sales first. What is left is split equally among players at or above the minimum attendance for that type's bosses in the week.</p>
+    <div class="toolbar">
+      <label for="payWeek">Week</label>
+      <select id="payWeek"></select>
+      <label for="payCur">Show in</label>
+      <select id="payCur">
+        <option value="PHP">PHP (₱)</option>
+        <option value="USD">USD ($)</option>
+      </select>
+      <button class="ghost" id="payCsv" type="button">Export payroll CSV</button>
+    </div>
+    <div class="controls adminonly" id="payTop">
+      <div>
+        <label for="payRate">USD rate for this week (PHP per 1 USD)</label>
+        <input id="payRate" type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 58.50">
+      </div>
+    </div>
+    <details class="adminonly" id="paySettings" style="margin:10px 0">
+      <summary>Payroll settings (percentages, admins, minimum attendance)</summary>
+      <div class="controls" style="margin-top:8px">
+        <div>
+          <label for="cfgMin">Minimum attendance to share in the sales (%)</label>
+          <input id="cfgMin" type="number" min="0" max="100" step="any">
+          <label for="cfgAdmin">Admin dividend, each (% of sales)</label>
+          <input id="cfgAdmin" type="number" min="0" step="any">
+          <label class="hint"><input type="checkbox" id="cfgReq"> Special dividends also require the minimum attendance</label>
+        </div>
+        <div>
+          <label>Top 10 dividend by rank (% of sales)</label>
+          <div class="rankgrid" id="rankPctGrid"></div>
+        </div>
+        <div>
+          <label>Admins (get the admin dividend)</label>
+          <div class="rankgrid" id="adminList"></div>
+        </div>
+      </div>
+    </details>
+    <p class="hint" id="payNote" role="status"></p>
+    <div id="payTypes"></div>
+    <div id="payAll"></div>
+  </section>
 
   <details style="margin-top:16px" class="panel adminonly">
     <summary>Reset everything</summary>
@@ -221,7 +272,7 @@ var FIREBASE_CONFIG = {
   messagingSenderId: "756532624047",
   appId: "1:756532624047:web:fda822aad817d9b9fc325a"
 };
-var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "MrVGamingOfficial@gmail.com"];
+var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
 /* ===== END SETUP ===== */
 (function () {
   var KEY = "bossAttendance.v1";
@@ -232,19 +283,24 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "MrVGamingOfficial@gmail.com"];
     if (state.typeFilter === "Bahel") state.typeFilter = "Rift";
     state.bosses.forEach(function (b) { if (TYPES.indexOf(b.type) === -1) b.type = TYPES[0]; });
     if (state.typeFilter !== "all" && TYPES.indexOf(state.typeFilter) === -1) state.typeFilter = "all";
+    if (!state.payroll || typeof state.payroll !== "object") state.payroll = {};
+    var dc = defaultCfg();
+    if (!state.payrollCfg || typeof state.payrollCfg !== "object") state.payrollCfg = dc;
+    else Object.keys(dc).forEach(function (k) { if (state.payrollCfg[k] === undefined) state.payrollCfg[k] = dc[k]; });
+    if (state.payCur !== "USD") state.payCur = "PHP";
   }
   var $ = function (id) { return document.getElementById(id); };
 
   var CLOUD = !!(FIREBASE_CONFIG && FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.apiKey.indexOf("PASTE") === -1);
   var canEdit = !CLOUD;
   var UIKEY = "bossAttendance.ui.v1";
-  var cloud = { ready: false, loaded: false, cache: {}, rosterExists: null, seeded: false, user: null };
+  var cloud = { ready: false, loaded: false, marksLoaded: false, allowWipe: false, cache: {}, rosterExists: null, seeded: false, user: null };
 
   function load() {
     if (CLOUD) {
       try {
         var u = JSON.parse(localStorage.getItem(UIKEY));
-        if (u) { state.view = u.view || state.view; state.week = u.week || "latest"; state.typeFilter = u.typeFilter || "all"; state.hideZero = !!u.hideZero; }
+        if (u) { state.view = u.view || state.view; state.week = u.week || "latest"; state.typeFilter = u.typeFilter || "all"; state.hideZero = !!u.hideZero; state.payCur = u.payCur || "PHP"; }
       } catch (e) {}
       migrate();
       return;
@@ -263,7 +319,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "MrVGamingOfficial@gmail.com"];
   }
   function save() {
     if (!CLOUD) { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} return; }
-    try { localStorage.setItem(UIKEY, JSON.stringify({ view: state.view, week: state.week, typeFilter: state.typeFilter, hideZero: !!state.hideZero })); } catch (e) {}
+    try { localStorage.setItem(UIKEY, JSON.stringify({ view: state.view, week: state.week, typeFilter: state.typeFilter, hideZero: !!state.hideZero, payCur: state.payCur })); } catch (e) {}
     syncUp();
   }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -412,6 +468,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "MrVGamingOfficial@gmail.com"];
 
   function render() {
     renderSelects();
+    renderPayroll();
     $("hideZero").checked = !!state.hideZero;
     var root = $("tableWrap");
     if (!state.players.length || !state.bosses.length) {
@@ -568,8 +625,8 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "MrVGamingOfficial@gmail.com"];
   $("reset").addEventListener("click", function () {
     if (!window.confirm("Delete ALL players, bosses and check marks?")) return;
     state.bosses.forEach(removeBossShots);
-    state = { players: [], bosses: [], marks: {}, weekStart: state.weekStart, view: state.view, week: "latest", typeFilter: state.typeFilter, hideZero: state.hideZero };
-    save(); render();
+    state = { players: [], bosses: [], marks: {}, weekStart: state.weekStart, view: state.view, week: "latest", typeFilter: state.typeFilter, hideZero: state.hideZero, payroll: {}, payrollCfg: state.payrollCfg, payCur: state.payCur };
+    cloud.allowWipe = true; save(); cloud.allowWipe = false; render();
   });
 
 
@@ -1028,6 +1085,292 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "MrVGamingOfficial@gmail.com"];
     saRender(); $("saStatus").textContent = "Some screenshots were not saved. You can try again.";
   });
 
+  /* ---------- Payroll (one payroll per boss type) ---------- */
+  function defaultCfg() {
+    return { minAtt: 75, adminPct: 1.5, reqAtt: false, rankPct: [6, 5, 4, 2, 2, 2, 1.5, 1.5, 1.5, 1.5], admins: [] };
+  }
+  var payWeek = null, payUI = { sig: "" };
+  function payWeekKey() {
+    var keys = weekKeys().filter(function (k) { return k !== "nodate"; });
+    if (!keys.length) return null;
+    if (keys.indexOf(payWeek) === -1) payWeek = keys.indexOf(state.week) !== -1 ? state.week : keys[0];
+    return payWeek;
+  }
+  function payOf(w, create) {
+    if (!state.payroll[w]) {
+      if (!create) return null;
+      state.payroll[w] = { rate: 0, types: {} };
+    }
+    var p = state.payroll[w];
+    if (create && (!p.types || typeof p.types !== "object")) p.types = {};
+    return p;
+  }
+  function typePayOf(w, type, create) {
+    var pay = payOf(w, create);
+    if (!pay || !pay.types) return null;
+    var t = pay.types[type];
+    if (!t) { if (!create) return null; t = pay.types[type] = { sales: 0, top: [] }; }
+    if (create) while (t.top.length < 10) t.top.push("");
+    return t;
+  }
+
+  /* All money is worked out in centavos (whole numbers) to avoid rounding drift. */
+  function computePayroll(w, type) {
+    var cfg = state.payrollCfg, tp = typePayOf(w, type, false) || { sales: 0, top: [] };
+    var bosses = state.bosses.filter(function (b) { return b.type === type && weekOf(b.date) === w; });
+    var sales = Math.round((Number(tp.sales) || 0) * 100);
+    var minAtt = Number(cfg.minAtt) || 0;
+    var rows = state.players.map(function (p) {
+      var a = attended(p, bosses);
+      return { p: p, att: pct(p, bosses), elig: bosses.length > 0 && a * 100 >= minAtt * bosses.length,
+        roles: [], specPct: 0, special: 0, base: 0, total: 0 };
+    });
+    var byId = {};
+    rows.forEach(function (r) { byId[r.p.id] = r; });
+    function giveSpecial(id, pc, role) {
+      var r = byId[id];
+      if (!r || !(pc > 0)) return;
+      if (cfg.reqAtt && !r.elig) return;
+      r.roles.push(role); r.specPct += pc; r.special += Math.round(sales * pc / 100);
+    }
+    (tp.top || []).forEach(function (id, i) { if (id) giveSpecial(id, Number(cfg.rankPct[i]) || 0, "Top " + (i + 1)); });
+    (cfg.admins || []).forEach(function (id) { giveSpecial(id, Number(cfg.adminPct) || 0, "Admin"); });
+    var special = rows.reduce(function (s, r) { return s + r.special; }, 0);
+    var pool = Math.max(0, sales - special);
+    var eligible = rows.filter(function (r) { return r.elig; });
+    var share = eligible.length ? Math.floor(pool / eligible.length) : 0;
+    rows.forEach(function (r) { if (r.elig) r.base = share; r.total = r.base + r.special; });
+    rows.sort(function (a, b) { return b.total - a.total || a.p.name.localeCompare(b.p.name); });
+    return { rows: rows, bosses: bosses, sales: sales, special: special, pool: pool, eligibleCount: eligible.length, share: share, minAtt: minAtt };
+  }
+
+  function fmtMoney(c, cur) {
+    return (cur === "USD" ? "$" : "₱") + (c / 100).toLocaleString(cur === "USD" ? "en-US" : "en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  function fmtPct(v) { return String(+Number(v).toFixed(2)) + "%"; }
+
+  function payCtx(w) {
+    var pay = w ? payOf(w, false) : null, rate = Number(pay && pay.rate) || 0;
+    var cur = state.payCur === "USD" ? "USD" : "PHP";
+    return { cur: cur, rate: rate, usdMissing: cur === "USD" && !(rate > 0),
+      conv: cur === "USD" && rate > 0 ? function (c) { return Math.round(c / rate); } : function (c) { return c; } };
+  }
+
+  function renderTypeTable(i, w, ctx, r) {
+    var t = TYPES[i], sum = $("paySum" + i), out = $("payTbl" + i), meta = $("payMeta" + i), cur = ctx.cur;
+    if (!w) { out.innerHTML = ""; sum.textContent = ""; meta.textContent = ""; return; }
+    meta.textContent = r.bosses.length ? r.bosses.length + " bosses this week" : "no bosses this week";
+    out.hidden = sum.hidden = ctx.usdMissing;
+    if (ctx.usdMissing) return;
+    if (!r.bosses.length) {
+      out.innerHTML = '<div class="wrap"><div class="empty">No ' + esc(t) + ' bosses in this week.</div></div>';
+      sum.textContent = ""; return;
+    }
+    var conv = ctx.conv, tot = { base: 0, special: 0, total: 0 };
+    var shown = r.rows.filter(function (x) { return x.elig || x.special > 0; });
+    var body = shown.map(function (x) {
+      var b = conv(x.base), sp = conv(x.special), tt = conv(x.total);
+      tot.base += b; tot.special += sp; tot.total += tt;
+      return '<tr><td class="first"><strong>' + esc(x.p.name) + '</strong></td>' +
+        '<td>' + (x.roles.length ? esc(x.roles.join(" · ")) : "–") + '</td>' +
+        '<td class="pct ' + cls(x.att) + '">' + x.att.toFixed(1) + '%</td>' +
+        '<td>' + (x.elig ? '<span class="yes" role="img" aria-label="Eligible">✓</span>' : '<span class="no" role="img" aria-label="Not eligible">–</span>') + '</td>' +
+        '<td class="money">' + fmtMoney(b, cur) + '</td>' +
+        '<td>' + (x.specPct ? fmtPct(x.specPct) : "–") + '</td>' +
+        '<td class="money">' + fmtMoney(sp, cur) + '</td>' +
+        '<td class="money"><strong>' + fmtMoney(tt, cur) + '</strong></td></tr>';
+    }).join("");
+    out.innerHTML = '<div class="wrap"><table><thead><tr><th class="first">Player (IGN)</th><th>Role</th><th>Attendance</th><th>Eligible</th>' +
+      '<th class="money">Sales share</th><th>Special %</th><th class="money">Special dividend</th><th class="money">Total (' + cur + ')</th></tr></thead><tbody>' +
+      (body || '<tr><td colspan="8" class="empty">Nobody is eligible yet.</td></tr>') +
+      '</tbody><tfoot><tr><td class="first">Total</td><td></td><td></td><td></td><td class="money">' + fmtMoney(tot.base, cur) + '</td><td></td><td class="money">' +
+      fmtMoney(tot.special, cur) + '</td><td class="money">' + fmtMoney(tot.total, cur) + '</td></tr></tfoot></table></div>';
+
+    var parts = [];
+    if (!r.sales) {
+      parts.push(canEdit ? "Enter the sales for " + t + " to work out its payroll." : "No " + t + " sales posted yet.");
+    } else {
+      parts.push("Sales " + fmtMoney(conv(r.sales), cur));
+      parts.push("special dividends " + fmtMoney(conv(r.special), cur));
+      parts.push("split pool " + fmtMoney(conv(r.pool), cur));
+      parts.push(r.eligibleCount + " eligible at " + fmtPct(r.minAtt) + " or more" + (r.eligibleCount ? ", " + fmtMoney(conv(r.share), cur) + " each" : ""));
+    }
+    var hiddenN = r.rows.length - shown.length;
+    if (hiddenN > 0) parts.push(hiddenN + " players not eligible and not shown");
+    var note = "";
+    if (r.sales && r.pool > 0 && !r.eligibleCount) note = " · Nobody reached the minimum attendance, so the split pool is unallocated.";
+    if (r.sales && r.special > r.sales) note += " · Special dividends are more than the sales.";
+    sum.textContent = parts.join(" · ") + note;
+  }
+
+  function renderPayAll(w, ctx, results) {
+    var out = $("payAll");
+    var any = results.some(function (r) { return r.sales > 0; });
+    if (!w || ctx.usdMissing || !any) { out.innerHTML = ""; return; }
+    var cur = ctx.cur, byId = {};
+    results.forEach(function (r, i) {
+      r.rows.forEach(function (x) {
+        if (!x.total) return;
+        var e = byId[x.p.id] || (byId[x.p.id] = { name: x.p.name, cells: TYPES.map(function () { return 0; }), grand: 0 });
+        var v = ctx.conv(x.total);
+        e.cells[i] += v; e.grand += v;
+      });
+    });
+    var list = Object.keys(byId).map(function (k) { return byId[k]; })
+      .sort(function (a, b) { return b.grand - a.grand || a.name.localeCompare(b.name); });
+    var colTot = TYPES.map(function () { return 0; }), grandTot = 0;
+    var body = list.map(function (e) {
+      e.cells.forEach(function (v, i) { colTot[i] += v; });
+      grandTot += e.grand;
+      return '<tr><td class="first"><strong>' + esc(e.name) + '</strong></td>' +
+        e.cells.map(function (v) { return '<td class="money">' + (v ? fmtMoney(v, cur) : "–") + '</td>'; }).join("") +
+        '<td class="money"><strong>' + fmtMoney(e.grand, cur) + '</strong></td></tr>';
+    }).join("");
+    out.innerHTML = '<section class="paytype"><h3>All types, total per player<span class="meta">' + list.length + ' players paid · ' + cur + '</span></h3><div class="wrap"><table><thead><tr><th class="first">Player (IGN)</th>' +
+      TYPES.map(function (t) { return '<th class="money">' + esc(t) + '</th>'; }).join("") + '<th class="money">Total (' + cur + ')</th></tr></thead><tbody>' + body +
+      '</tbody><tfoot><tr><td class="first">Total</td>' + colTot.map(function (v) { return '<td class="money">' + fmtMoney(v, cur) + '</td>'; }).join("") +
+      '<td class="money">' + fmtMoney(grandTot, cur) + '</td></tr></tfoot></table></div></section>';
+  }
+
+  function renderPayTables(w) {
+    var ctx = payCtx(w);
+    $("payNote").textContent = w && ctx.usdMissing ? (canEdit ? "Enter the USD rate above to see the USD view." : "The USD rate has not been set for this week.") : "";
+    var results = TYPES.map(function (t, i) {
+      var r = w ? computePayroll(w, t) : { rows: [], bosses: [], sales: 0, special: 0, pool: 0, eligibleCount: 0, share: 0, minAtt: 0 };
+      renderTypeTable(i, w, ctx, r);
+      return r;
+    });
+    renderPayAll(w, ctx, results);
+  }
+
+  function setVal(el, v) { if (document.activeElement !== el) el.value = v; }
+
+  function renderPayInputs(w) {
+    var cfg = state.payrollCfg, pay = w ? payOf(w, false) : null;
+    var sorted = state.players.slice().sort(function (a, b) { return a.name.localeCompare(b.name); });
+    var sig = (w || "") + "|" + sorted.map(function (p) { return p.id + ":" + p.name; }).join(",");
+    if (payUI.sig !== sig) {
+      var opts = '<option value="">— none —</option>' + sorted.map(function (p) { return '<option value="' + p.id + '">' + esc(p.name) + '</option>'; }).join("");
+      $("payTypes").innerHTML = TYPES.map(function (t, i) {
+        var sel = "";
+        for (var k = 0; k < 10; k++) sel += '<label class="sel">Rank ' + (k + 1) + '<select data-rank="' + k + '" data-ti="' + i + '">' + opts + '</select></label>';
+        return '<section class="paytype"><h3>' + esc(t) + '<span class="meta" id="payMeta' + i + '"></span></h3>' +
+          '<div class="controls adminonly"><div><label for="paySales' + i + '">' + esc(t) + ' sales (PHP)</label>' +
+          '<input id="paySales' + i + '" type="number" min="0" step="any" inputmode="decimal" placeholder="0.00" data-sales="' + i + '"></div>' +
+          '<div><label>Top 10 players for ' + esc(t) + ' (in rank order)</label><div class="rankgrid" id="rankGrid' + i + '">' + sel + '</div></div></div>' +
+          '<p class="stats" id="paySum' + i + '"></p><div id="payTbl' + i + '"></div></section>';
+      }).join("");
+      $("adminList").innerHTML = sorted.length ? sorted.map(function (p) {
+        return '<label class="hint"><input type="checkbox" data-admin="' + p.id + '"> ' + esc(p.name) + '</label>';
+      }).join("") : '<span class="hint">Add players first.</span>';
+      payUI.sig = sig;
+    }
+    TYPES.forEach(function (t, i) {
+      var tp = w ? typePayOf(w, t, false) : null;
+      setVal($("paySales" + i), tp && tp.sales ? tp.sales : "");
+      Array.prototype.forEach.call($("rankGrid" + i).querySelectorAll("select"), function (el, k) {
+        setVal(el, (tp && tp.top[k]) || "");
+      });
+    });
+    Array.prototype.forEach.call($("adminList").querySelectorAll("input[data-admin]"), function (el) {
+      if (document.activeElement !== el) el.checked = (cfg.admins || []).indexOf(el.getAttribute("data-admin")) !== -1;
+    });
+    Array.prototype.forEach.call($("rankPctGrid").querySelectorAll("input"), function (el, i) { setVal(el, cfg.rankPct[i]); });
+    setVal($("payRate"), pay && pay.rate ? pay.rate : "");
+    setVal($("cfgMin"), cfg.minAtt);
+    setVal($("cfgAdmin"), cfg.adminPct);
+    if (document.activeElement !== $("cfgReq")) $("cfgReq").checked = !!cfg.reqAtt;
+  }
+
+  function renderPayroll() {
+    var keys = weekKeys().filter(function (k) { return k !== "nodate"; });
+    var w = payWeekKey();
+    $("payWeek").innerHTML = keys.length
+      ? keys.map(function (k) { return '<option value="' + k + '">' + weekLabel(k) + '</option>'; }).join("")
+      : '<option value="">No weeks yet</option>';
+    if (w) $("payWeek").value = w;
+    $("payCur").value = state.payCur === "USD" ? "USD" : "PHP";
+    renderPayInputs(w);
+    renderPayTables(w);
+  }
+
+  $("rankPctGrid").innerHTML = state.payrollCfg.rankPct.map(function (v, i) {
+    return '<label class="sel">Rank ' + (i + 1) + ' (%)<input type="number" min="0" step="any" data-rankpct="' + i + '"></label>';
+  }).join("");
+
+  $("payWeek").addEventListener("change", function () { payWeek = $("payWeek").value; renderPayroll(); });
+  $("payCur").addEventListener("change", function () { state.payCur = $("payCur").value; save(); renderPayroll(); });
+
+  $("payroll").addEventListener("input", function (e) {
+    if (!canEdit) return;
+    var t = e.target, w = payWeekKey(), cfg = state.payrollCfg, tp, n = parseFloat(t.value);
+    if (!(n >= 0)) n = 0;
+    if (t.id === "payRate") {
+      if (!w) return;
+      payOf(w, true).rate = n;
+    } else if (t.hasAttribute("data-sales")) {
+      if (!w) return;
+      typePayOf(w, TYPES[Number(t.getAttribute("data-sales"))], true).sales = n;
+    } else if (t.hasAttribute("data-rank")) {
+      if (!w) return;
+      tp = typePayOf(w, TYPES[Number(t.getAttribute("data-ti"))], true);
+      var i = Number(t.getAttribute("data-rank"));
+      if (t.value && tp.top.some(function (id, j) { return j !== i && id === t.value; })) {
+        window.alert("That player is already in another rank for this boss type this week.");
+        t.value = tp.top[i] || ""; return;
+      }
+      tp.top[i] = t.value;
+    } else if (t.id === "cfgMin") { cfg.minAtt = n;
+    } else if (t.id === "cfgAdmin") { cfg.adminPct = n;
+    } else if (t.id === "cfgReq") { cfg.reqAtt = t.checked;
+    } else if (t.hasAttribute("data-rankpct")) { cfg.rankPct[Number(t.getAttribute("data-rankpct"))] = n;
+    } else if (t.hasAttribute("data-admin")) {
+      var id = t.getAttribute("data-admin");
+      cfg.admins = (cfg.admins || []).filter(function (x) { return x !== id; });
+      if (t.checked) cfg.admins.push(id);
+    } else return;
+    renderPayTables(w);
+  });
+  $("payroll").addEventListener("change", function (e) {
+    if (canEdit && e.target.closest("#payTop, #paySettings, #payTypes")) save();
+  });
+
+  $("payCsv").addEventListener("click", function () {
+    var w = payWeekKey();
+    if (!w) return;
+    function q(s) { return '"' + String(s).replace(/"/g, '""') + '"'; }
+    var pay = payOf(w, false), rate = Number(pay && pay.rate) || 0;
+    var out = [], grand = {};
+    TYPES.forEach(function (t) {
+      var r = computePayroll(w, t);
+      if (!r.bosses.length && !r.sales) return;
+      out.push(q(t) + "," + q("Sales (PHP)") + "," + q((r.sales / 100).toFixed(2)));
+      var head = ["IGN", "Role", "Attendance %", "Eligible", "Sales share (PHP)", "Special %", "Special dividend (PHP)", "Total (PHP)"];
+      if (rate > 0) head.push("Total (USD)");
+      out.push(head.map(q).join(","));
+      r.rows.forEach(function (x) {
+        var line = [x.p.name, x.roles.join(" / "), x.att.toFixed(1), x.elig ? "Yes" : "No", (x.base / 100).toFixed(2),
+          +x.specPct.toFixed(2), (x.special / 100).toFixed(2), (x.total / 100).toFixed(2)];
+        if (rate > 0) line.push((x.total / 100 / rate).toFixed(2));
+        out.push(line.map(q).join(","));
+        if (x.total) grand[x.p.name] = (grand[x.p.name] || 0) + x.total;
+      });
+      out.push("");
+    });
+    var names = Object.keys(grand).sort(function (a, b) { return grand[b] - grand[a] || a.localeCompare(b); });
+    if (names.length) {
+      out.push(q("All types, total per player"));
+      out.push((rate > 0 ? ["IGN", "Total (PHP)", "Total (USD)"] : ["IGN", "Total (PHP)"]).map(q).join(","));
+      names.forEach(function (nm) {
+        var line = [nm, (grand[nm] / 100).toFixed(2)];
+        if (rate > 0) line.push((grand[nm] / 100 / rate).toFixed(2));
+        out.push(line.map(q).join(","));
+      });
+    }
+    download("payroll-" + w + ".csv", out.join("\r\n"), "text/csv");
+  });
+
+
   /* ---------- Online sync (Firebase) ---------- */
   function canon(v) {
     if (Array.isArray(v)) return "[" + v.map(canon).join(",") + "]";
@@ -1049,9 +1392,12 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "MrVGamingOfficial@gmail.com"];
       : '<span>Public view, read-only</span> <button class="ghost small" id="signInBtn" type="button">Admin sign in</button>';
   }
 
+  function rosterDoc() {
+    return { players: state.players, bosses: state.bosses, weekStart: Number(state.weekStart), payroll: state.payroll, payrollCfg: state.payrollCfg };
+  }
   function desiredDocs() {
     var docs = {};
-    docs["roster/main"] = { players: state.players, bosses: state.bosses, weekStart: Number(state.weekStart) };
+    docs["roster/main"] = rosterDoc();
     state.bosses.forEach(function (b) {
       docs["marks/" + b.id] = { present: state.players.filter(function (p) { return state.marks[mk(p.id, b.id)]; }).map(function (p) { return p.id; }).sort() };
     });
@@ -1060,7 +1406,16 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "MrVGamingOfficial@gmail.com"];
 
   async function syncUp() {
     if (!CLOUD || !cloud.ready || !canEdit) return;
+    if (!cloud.loaded || !cloud.marksLoaded) { showMsg("Still loading the shared data. Wait a moment and try again."); return; }
     var want = desiredDocs(), ops = [], fs = cloud.fs;
+    var oldRoster = cloud.cache["roster/main"], rw = want["roster/main"];
+    if (!cloud.allowWipe && !rw.players.length && !rw.bosses.length && oldRoster) {
+      var o = null; try { o = JSON.parse(oldRoster); } catch (e) {}
+      if (o && ((o.players && o.players.length) || (o.bosses && o.bosses.length))) {
+        showMsg("Save blocked: it would erase all players and bosses. Reload the page. To clear everything on purpose, use the Reset button.");
+        return;
+      }
+    }
     Object.keys(want).forEach(function (path) {
       var s = canon(want[path]);
       if (cloud.cache[path] !== s) { cloud.cache[path] = s; ops.push({ path: path, data: want[path] }); }
@@ -1076,7 +1431,9 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "MrVGamingOfficial@gmail.com"];
       try { await batch.commit(); showMsg(""); }
       catch (err) {
         chunk.forEach(function (o) { delete cloud.cache[o.path]; });
-        showMsg("Could not save to the online database. Check your connection, and make sure you are signed in as an admin.");
+        var code = (err && err.code) ? String(err.code).replace("firestore/", "") : "unknown error";
+        showMsg("Could not save to the online database (" + code + (cloud.user ? ", signed in as " + (cloud.user.email || "unknown") : ", not signed in") + "). " +
+          (code === "permission-denied" ? "The database rules do not allow this account to write. Ask the site owner to add this exact email to the Firestore rules." : "Check your connection, and make sure you are signed in as an admin."));
       }
     }
   }
@@ -1089,27 +1446,32 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "MrVGamingOfficial@gmail.com"];
       if (s && s.players && s.bosses && s.marks && (s.players.length || s.bosses.length)) {
         state.players = s.players; state.bosses = s.bosses; state.marks = s.marks;
         state.weekStart = s.weekStart === undefined ? 1 : s.weekStart;
+        state.payroll = s.payroll || {}; state.payrollCfg = s.payrollCfg || null;
         migrate(); rerender(); syncUp();
       }
     } catch (e) {}
   }
 
   function onRoster(snap) {
+    if (snap.metadata && snap.metadata.fromCache && !snap.exists()) return;
     cloud.rosterExists = snap.exists();
     if (snap.exists()) {
       var d = snap.data();
       state.players = d.players || []; state.bosses = d.bosses || [];
       state.weekStart = d.weekStart === undefined ? 1 : d.weekStart;
+      state.payroll = d.payroll || {}; state.payrollCfg = d.payrollCfg || null;
       migrate();
-      cloud.cache["roster/main"] = canon({ players: state.players, bosses: state.bosses, weekStart: Number(state.weekStart) });
+      cloud.cache["roster/main"] = canon(rosterDoc());
     } else {
-      state.players = []; state.bosses = [];
+      state.players = []; state.bosses = []; state.payroll = {};
       delete cloud.cache["roster/main"];
     }
     cloud.loaded = true;
     rerender(); maybeSeed();
   }
   function onMarks(snap) {
+    if (snap.metadata && snap.metadata.fromCache && snap.empty) return;
+    cloud.marksLoaded = true;
     var marks = {}, seen = {};
     snap.forEach(function (d) {
       var present = (d.data().present || []);
