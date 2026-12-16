@@ -85,6 +85,8 @@
   .paytype { margin: 20px 0; }
   .paytype h3 { font-size: 1.1rem; margin: 0 0 6px; }
   .paytype h3 .meta { font-size: .85rem; font-weight: normal; color: var(--muted); margin-left: 8px; }
+  .tg { margin-right: 8px; padding: 0 9px; min-width: 30px; }
+  h2 .tg, h3 .tg { font-size: .9rem; vertical-align: middle; }
 </style>
 </head>
 <body>
@@ -94,7 +96,8 @@
   <div class="authbar" id="authbar" hidden></div>
   <p class="hint" id="cloudMsg" role="status" hidden></p>
 
-  <div class="panel controls adminonly">
+  <details class="panel adminonly" id="addPanel"><summary>Add players or bosses</summary>
+  <div class="controls" style="margin-top:8px">
     <div>
       <label for="newPlayers">Add players (one IGN per line, or separated by commas)</label>
       <textarea id="newPlayers" placeholder="PlayerOne&#10;PlayerTwo&#10;PlayerThree"></textarea>
@@ -110,6 +113,7 @@
       <div><button id="addBoss" type="button">Add boss</button></div>
     </div>
   </div>
+  </details>
 
   <div class="toolbar">
     <label for="week">Week</label>
@@ -147,24 +151,30 @@
     <label class="hint" style="display:flex;align-items:center;gap:6px;white-space:nowrap"><input type="checkbox" id="hideZero"> Hide 0%</label>
     <button class="ghost adminonly" id="importBtn" type="button">Import screenshots</button>
     <button class="ghost" id="exportCsv" type="button">Export CSV</button>
+    <button class="ghost adminonly" id="lockBtn" type="button">Lock attendance</button>
+    <button class="ghost" id="collapseAll" type="button">Collapse all</button>
+    <button class="ghost" id="expandAll" type="button">Expand all</button>
     <button class="ghost adminonly" id="backup" type="button">Backup file</button>
     <button class="ghost adminonly" id="restoreBtn" type="button">Restore backup</button>
     <input id="restoreFile" type="file" accept="application/json" hidden>
   </div>
   <p class="stats" id="stats"></p>
+  <p class="hint adminonly" id="lockNote" hidden>Attendance is locked. Click "Unlock attendance" to add or change bosses, dates, players and tick boxes.</p>
 
   <div id="tableWrap"></div>
 
   <section class="panel" id="payroll" style="margin-top:24px">
-    <h2>Payroll</h2>
+    <h2><button class="ghost small tg" id="payTgMain" data-tg="payroll" aria-expanded="false" aria-label="Show Payroll">▸</button>Payroll</h2>
+    <div id="payBody" hidden>
     <p class="hint">El Sera and Kransia: the special dividends (top 10 and admins) come off the sales first, then the rest is split equally among eligible players. A top 10 player only gets a dividend if they meet the minimum attendance. Rift and Conquest: everything is split equally among eligible players, and Conquest is counted in Red Diamonds.</p>
     <div class="toolbar">
       <label for="payWeek">Week</label>
       <select id="payWeek"></select>
       <label for="payCur">Show in</label>
       <select id="payCur">
-        <option value="PHP">PHP (₱)</option>
-        <option value="USD">USD ($)</option>
+        <option value="DEF">Default (USD for some players, PHP for the rest)</option>
+        <option value="PHP">All in PHP (₱)</option>
+        <option value="USD">All in USD ($)</option>
       </select>
       <button class="ghost" id="payCsv" type="button">Export payroll CSV</button>
     </div>
@@ -196,6 +206,7 @@
     <p class="hint" id="payNote" role="status"></p>
     <div id="payTypes"></div>
     <div id="payAll"></div>
+    </div>
   </section>
 
   <details style="margin-top:16px" class="panel adminonly">
@@ -271,12 +282,13 @@ var FIREBASE_CONFIG = {
   messagingSenderId: "756532624047",
   appId: "1:756532624047:web:fda822aad817d9b9fc325a"
 };
-var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
+/* KEEP THIS LIST: every address here can edit the site. Write them in lowercase. */
+  var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
 /* ===== END SETUP ===== */
 (function () {
   var KEY = "bossAttendance.v1";
   var TYPES = ["El Sera", "Kransia", "Conquest", "Rift"];
-  var state = { players: [], bosses: [], marks: {}, weekStart: 1, view: "bosses", week: "latest", typeFilter: "all", payroll: {}, payrollCfg: defaultCfg(), payCur: "PHP" };
+  var state = { players: [], bosses: [], marks: {}, weekStart: 1, view: "bosses", week: "latest", typeFilter: "all", payroll: {}, payrollCfg: defaultCfg(), payMode: "DEF", locked: false, collapsed: {} };
   function migrate() {
     state.bosses.forEach(function (b) { if (b.type === "Bahel") b.type = "Rift"; });
     if (state.typeFilter === "Bahel") state.typeFilter = "Rift";
@@ -286,7 +298,9 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
     var dc = defaultCfg();
     if (!state.payrollCfg || typeof state.payrollCfg !== "object") state.payrollCfg = dc;
     else Object.keys(dc).forEach(function (k) { if (state.payrollCfg[k] === undefined) state.payrollCfg[k] = dc[k]; });
-    if (state.payCur !== "USD") state.payCur = "PHP";
+    state.locked = !!state.locked;
+    if (!state.collapsed || typeof state.collapsed !== "object") state.collapsed = {};
+    if (["DEF", "PHP", "USD"].indexOf(state.payMode) === -1) state.payMode = "DEF";
   }
   var $ = function (id) { return document.getElementById(id); };
 
@@ -299,7 +313,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
     if (CLOUD) {
       try {
         var u = JSON.parse(localStorage.getItem(UIKEY));
-        if (u) { state.view = u.view || state.view; state.week = u.week || "latest"; state.typeFilter = u.typeFilter || "all"; state.hideZero = !!u.hideZero; state.payCur = u.payCur || "PHP"; }
+        if (u) { state.view = u.view || state.view; state.week = u.week || "latest"; state.typeFilter = u.typeFilter || "all"; state.hideZero = !!u.hideZero; state.payMode = u.payMode || "DEF"; state.collapsed = u.collapsed || {}; }
       } catch (e) {}
       migrate();
       return;
@@ -318,7 +332,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
   }
   function save() {
     if (!CLOUD) { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} return; }
-    try { localStorage.setItem(UIKEY, JSON.stringify({ view: state.view, week: state.week, typeFilter: state.typeFilter, hideZero: !!state.hideZero, payCur: state.payCur })); } catch (e) {}
+    try { localStorage.setItem(UIKEY, JSON.stringify({ view: state.view, week: state.week, typeFilter: state.typeFilter, hideZero: !!state.hideZero, payMode: state.payMode, collapsed: state.collapsed })); } catch (e) {}
     syncUp();
   }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -394,6 +408,17 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
   }
 
   /* ---------- Rendering ---------- */
+  function isCollapsed(key, def) { return state.collapsed && key in state.collapsed ? !!state.collapsed[key] : !!def; }
+  function tgBtn(key, label, col) {
+    return '<button class="ghost small tg" data-tg="' + key + '" aria-expanded="' + (!col) + '" aria-label="' + (col ? "Show " : "Hide ") + esc(label) + '">' + (col ? "▸" : "▾") + '</button>';
+  }
+  function lockedMsg() { window.alert('Attendance is locked. Click "Unlock attendance" first to make changes.'); }
+  function applyLockUI() {
+    var lk = !!state.locked;
+    $("lockBtn").textContent = lk ? "Unlock attendance" : "Lock attendance";
+    $("lockNote").hidden = !lk;
+    ["newPlayers", "addPlayers", "bossType", "bossName", "bossDate", "addBoss", "importBtn", "restoreBtn", "reset"].forEach(function (id) { $(id).disabled = lk; });
+  }
   function bossHead(b) {
     return '<span class="nm" title="' + esc(b.name) + '">' + esc(b.name) + '</span>' +
       '<span class="dt">' + (b.date ? longDate(b.date) : "no date") + '</span>';
@@ -402,13 +427,14 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
     var h = "", n = shotIdsOf(b).length;
     if (CLOUD && n) h += '<button class="ghost small" data-act="viewShot" data-id="' + b.id + '">' + (n > 1 ? "View screenshots (" + n + ")" : "View screenshot") + '</button> ';
     if (!canEdit) return h;
-    return h + '<button class="ghost small" data-act="import" data-id="' + b.id + '">Import screenshots</button> ' +
-      (CLOUD ? '<button class="ghost small" data-act="addShot" data-id="' + b.id + '">Add screenshots</button> ' : "") +
+    var shotAdd = CLOUD ? '<button class="ghost small" data-act="addShot" data-id="' + b.id + '">Add screenshots</button> ' : "";
+    if (state.locked) return h + shotAdd;
+    return h + '<button class="ghost small" data-act="import" data-id="' + b.id + '">Import screenshots</button> ' + shotAdd +
       '<button class="ghost small" data-act="editBoss" data-id="' + b.id + '">Edit</button> ' +
       '<button class="ghost small" data-act="delBoss" data-id="' + b.id + '" aria-label="Delete boss ' + esc(b.name) + '">✕</button>';
   }
   function playerButtons(p) {
-    if (!canEdit) return "";
+    if (!canEdit || state.locked) return "";
     return '<button class="ghost small" data-act="delPlayer" data-id="' + p.id + '" aria-label="Delete ' + esc(p.name) + '">✕</button>';
   }
   function box(p, b) {
@@ -417,7 +443,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
         ? '<span class="yes" role="img" aria-label="' + esc(p.name) + ' present for ' + esc(b.name) + '">✓</span>'
         : '<span class="no" role="img" aria-label="' + esc(p.name) + ' absent for ' + esc(b.name) + '">–</span>';
     }
-    return '<input type="checkbox" data-p="' + p.id + '" data-b="' + b.id + '"' + (state.marks[mk(p.id, b.id)] ? " checked" : "") +
+    return '<input type="checkbox" data-p="' + p.id + '" data-b="' + b.id + '"' + (state.marks[mk(p.id, b.id)] ? " checked" : "") + (state.locked ? " disabled" : "") +
       ' aria-label="' + esc(p.name) + ' present for ' + esc(b.name) + '">';
   }
 
@@ -467,11 +493,13 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
 
   function render() {
     renderSelects();
+    applyLockUI();
+    $("addPanel").open = !isCollapsed("add", !!(state.players.length && state.bosses.length));
     renderPayroll();
     $("hideZero").checked = !!state.hideZero;
     var root = $("tableWrap");
     if (!state.players.length || !state.bosses.length) {
-      var emptyMsg = (CLOUD && !cloud.loaded) ? "Loading attendance…" : (canEdit ? "Add at least one player and one boss to start tracking." : "No attendance has been posted yet.");
+      var emptyMsg = (CLOUD && !cloud.loaded) ? "Loading attendance…" : (canEdit ? "Add at least one player and one boss to start tracking. Open \"Add players or bosses\" above." : "No attendance has been posted yet.");
       root.innerHTML = '<div class="wrap"><div class="empty">' + emptyMsg + '</div></div>';
       $("stats").textContent = state.players.length + " players · " + state.bosses.length + " bosses";
       return;
@@ -483,9 +511,10 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
       var avg = state.players.length ? state.players.reduce(function (s, p) { return s + pct(p, bosses); }, 0) / state.players.length : 0;
       var zeroN = state.hideZero ? state.players.filter(function (p) { return attended(p, bosses) === 0; }).length : 0;
       var meta = bosses.length ? bosses.length + ' bosses · average attendance ' + avg.toFixed(1) + '%' + (zeroN ? ' · ' + zeroN + ' players at 0% hidden' : '') : '';
-      return '<section class="typeblock"><h2>' + t + '<span class="meta">' + meta + '</span></h2><div class="wrap">' +
-        (bosses.length ? (players.length ? buildTable(bosses, players) : '<div class="empty">No players match this filter.</div>') : '<div class="empty">No ' + t + ' bosses in this week.</div>') +
-        '</div></section>';
+      var tkey = "att:" + t, tcol = isCollapsed(tkey, false);
+      return '<section class="typeblock"><h2>' + tgBtn(tkey, t, tcol) + t + '<span class="meta">' + meta + '</span></h2>' + (tcol ? "" : '<div class="wrap">') +
+        (tcol ? "" : bosses.length ? (players.length ? buildTable(bosses, players) : '<div class="empty">No players match this filter.</div>') : '<div class="empty">No ' + t + ' bosses in this week.</div>') +
+        (tcol ? "" : '</div>') + '</section>';
     }).join("");
     $("stats").textContent = weekLabel(currentWeek()) + " · " + state.players.length + " players";
   }
@@ -498,6 +527,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
 
   /* ---------- Events ---------- */
   $("addPlayers").addEventListener("click", function () {
+    if (state.locked) { lockedMsg(); return; }
     var names = $("newPlayers").value.split(/[\n,]+/).map(function (s) { return s.trim(); }).filter(Boolean);
     var have = {};
     state.players.forEach(function (p) { have[p.name.toLowerCase()] = true; });
@@ -508,6 +538,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
   });
 
   $("addBoss").addEventListener("click", function () {
+    if (state.locked) { lockedMsg(); return; }
     var n = $("bossName").value.trim();
     if (!n) return;
     var d = $("bossDate").value || iso(new Date());
@@ -520,15 +551,19 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
   $("tableWrap").addEventListener("change", function (e) {
     var t = e.target;
     if (t.type !== "checkbox") return;
+    if (state.locked) { t.checked = !t.checked; lockedMsg(); return; }
     var key = mk(t.getAttribute("data-p"), t.getAttribute("data-b"));
     if (t.checked) state.marks[key] = true; else delete state.marks[key];
     save(); rerender();
   });
 
   $("tableWrap").addEventListener("click", function (e) {
+    var tg = e.target.closest("button[data-tg]");
+    if (tg) { var tk = tg.getAttribute("data-tg"); state.collapsed[tk] = !isCollapsed(tk, false); save(); rerender(); return; }
     var b = e.target.closest("button[data-act]");
     if (!b) return;
     var id = b.getAttribute("data-id"), act = b.getAttribute("data-act");
+    if (state.locked && act !== "viewShot" && act !== "addShot") { lockedMsg(); return; }
     if (act === "import") { openImport(id); return; }
     if (act === "viewShot") { openShot(id); return; }
     if (act === "addShot") { openAddShot(id); return; }
@@ -604,6 +639,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
   $("restoreFile").addEventListener("change", function (e) {
     var f = e.target.files[0];
     if (!f) return;
+    if (state.locked) { e.target.value = ""; lockedMsg(); return; }
     var r = new FileReader();
     r.onload = function () {
       try {
@@ -622,12 +658,31 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
     e.target.value = "";
   });
   $("reset").addEventListener("click", function () {
+    if (state.locked) { lockedMsg(); return; }
     if (!window.confirm("Delete ALL players, bosses and check marks?")) return;
     state.bosses.forEach(removeBossShots);
-    state = { players: [], bosses: [], marks: {}, weekStart: state.weekStart, view: state.view, week: "latest", typeFilter: state.typeFilter, hideZero: state.hideZero, payroll: {}, payrollCfg: state.payrollCfg, payCur: state.payCur };
+    state = { players: [], bosses: [], marks: {}, weekStart: state.weekStart, view: state.view, week: "latest", typeFilter: state.typeFilter, hideZero: state.hideZero, payroll: {}, payrollCfg: state.payrollCfg, payMode: state.payMode, collapsed: state.collapsed, locked: false };
     cloud.allowWipe = true; save(); cloud.allowWipe = false; render();
   });
 
+
+  $("lockBtn").addEventListener("click", function () {
+    if (!canEdit) return;
+    if (state.locked && !window.confirm("Unlock the attendance table so it can be edited?")) return;
+    state.locked = !state.locked;
+    save(); render();
+  });
+  function setAllCollapsed(v) {
+    TYPES.map(function (t) { return "att:" + t; }).concat(["payroll"], TYPES.map(function (t) { return "pay:" + t; }), POC_GROUPS.map(function (g) { return "payAll:" + g.key; }), ["add"])
+      .forEach(function (k) { state.collapsed[k] = v; });
+    save(); render();
+  }
+  $("collapseAll").addEventListener("click", function () { setAllCollapsed(true); });
+  $("expandAll").addEventListener("click", function () { setAllCollapsed(false); });
+  $("addPanel").addEventListener("toggle", function () {
+    var c = !$("addPanel").open;
+    if (isCollapsed("add", !!(state.players.length && state.bosses.length)) !== c) { state.collapsed.add = c; save(); }
+  });
 
   /* ---------- Screenshot import (OCR runs in the browser) ---------- */
   var imp = { bossId: null, matches: [], extras: [], token: 0, busy: false, items: [] };
@@ -823,6 +878,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
 
   $("mBossSel").addEventListener("change", function () { imp.bossId = $("mBossSel").value; });
   $("importBtn").addEventListener("click", function () {
+    if (state.locked) { lockedMsg(); return; }
     if (!state.players.length) { window.alert("Add your players first, so the screenshot can be matched to them."); return; }
     if (!state.bosses.length) { window.alert("Add a boss first, then import a screenshot for it."); return; }
     var w = currentWeek();
@@ -877,6 +933,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
   });
 
   $("applyBtn").addEventListener("click", function () {
+    if (state.locked) { lockedMsg(); return; }
     var boxes = document.querySelectorAll("#results input[data-pid]:checked");
     if ($("replaceMarks").checked) {
       Object.keys(state.marks).forEach(function (k) { if (k.split("|")[1] === imp.bossId) delete state.marks[k]; });
@@ -1092,8 +1149,18 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
     "Conquest": { special: false, unit: "RD" },
     "Rift": { special: false, unit: "PHP" }
   };
+  var POC_GROUPS = [
+    { key: "MrV", title: "MrV's members", members: [ADMIN_NAMES[1], "Balanar", "Eyyyz", "JenarD", "m4bz", "sooyaaä", "Sh3zoWicked", "神EzraScarlet", "Yawaメ", "Skadii"] },
+    { key: "Aftermath", title: "Aftermathキ's members (everyone else)", members: [] }
+  ];
+  var USD_DEFAULT = ["Jinlong", "Red", "Tommi", "DanChaos"];
   function typeCfg(t) { return TYPE_CFG[t] || { special: false, unit: "PHP" }; }
   function nameKey(n) { return String(n).normalize("NFKC").trim().toLowerCase(); }
+  function pocKey(name) {
+    var k = nameKey(name);
+    return POC_GROUPS[0].members.some(function (m) { return nameKey(m) === k; }) ? POC_GROUPS[0].key : POC_GROUPS[1].key;
+  }
+  function usdDefault(name) { var k = nameKey(name); return USD_DEFAULT.some(function (n) { return nameKey(n) === k; }); }
   function adminIds() {
     var keys = ADMIN_NAMES.map(nameKey);
     return state.players.filter(function (p) { return keys.indexOf(nameKey(p.name)) !== -1; }).map(function (p) { return p.id; });
@@ -1172,9 +1239,9 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
 
   function payCtx(w) {
     var pay = w ? payOf(w, false) : null, rate = Number(pay && pay.rate) || 0;
-    var cur = state.payCur === "USD" ? "USD" : "PHP";
-    return { cur: cur, rate: rate, usdMissing: cur === "USD" && !(rate > 0),
-      conv: cur === "USD" && rate > 0 ? function (c) { return Math.round(c / rate); } : function (c) { return c; } };
+    var mode = state.payMode === "USD" ? "USD" : (state.payMode === "PHP" ? "PHP" : "DEF");
+    return { mode: mode, cur: mode === "USD" ? "USD" : "PHP", rate: rate, usdMissing: mode === "USD" && !(rate > 0),
+      conv: mode === "USD" && rate > 0 ? function (c) { return Math.round(c / rate); } : function (c) { return c; } };
   }
 
   function renderTypeTable(i, w, ctx, r) {
@@ -1242,44 +1309,86 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
     var out = $("payAll");
     var any = results.some(function (r) { return r.sales > 0; });
     if (!w || ctx.usdMissing || !any) { out.innerHTML = ""; return; }
-    var cur = ctx.cur, byId = {};
+    var rate = ctx.rate, byId = {};
     results.forEach(function (r, i) {
-      var isRD = r.unit === "RD";
       r.rows.forEach(function (x) {
         if (!x.total) return;
-        var e = byId[x.p.id] || (byId[x.p.id] = { name: x.p.name, cells: TYPES.map(function () { return 0; }), grand: 0, rd: 0 });
-        var v = isRD ? x.total : ctx.conv(x.total);
-        e.cells[i] += v;
-        if (isRD) e.rd += v; else e.grand += v;
+        var e = byId[x.p.id] || (byId[x.p.id] = { name: x.p.name, raw: TYPES.map(function () { return 0; }), php: 0, rd: 0 });
+        e.raw[i] += x.total;
+        if (r.unit === "RD") e.rd += x.total; else e.php += x.total;
       });
     });
-    var list = Object.keys(byId).map(function (k) { return byId[k]; })
-      .sort(function (a, b) { return b.grand - a.grand || b.rd - a.rd || a.name.localeCompare(b.name); });
-    var colTot = TYPES.map(function () { return 0; }), grandTot = 0;
-    function cell(v, i) { return v ? (results[i].unit === "RD" ? fmtRD(v) : fmtMoney(v, cur)) : "–"; }
-    var body = list.map(function (e) {
-      e.cells.forEach(function (v, i) { colTot[i] += v; });
-      grandTot += e.grand;
-      return '<tr><td class="first"><strong>' + esc(e.name) + '</strong></td>' +
-        e.cells.map(function (v, i) { return '<td class="money">' + cell(v, i) + '</td>'; }).join("") +
-        '<td class="money"><strong>' + fmtMoney(e.grand, cur) + '</strong></td></tr>';
-    }).join("");
-    var hasRD = results.some(function (r) { return r.unit === "RD"; });
-    out.innerHTML = '<section class="paytype"><h3>All types, total per player<span class="meta">' + list.length + ' players paid · ' + cur + (hasRD ? ' · Red Diamonds are listed separately and not in the total' : '') + '</span></h3><div class="wrap"><table><thead><tr><th class="first">Player (IGN)</th>' +
-      TYPES.map(function (t, i) { return '<th class="money">' + esc(t) + (results[i].unit === "RD" ? " (RD)" : "") + '</th>'; }).join("") + '<th class="money">Total (' + cur + ')</th></tr></thead><tbody>' + body +
-      '</tbody><tfoot><tr><td class="first">Total</td>' + colTot.map(function (v, i) { return '<td class="money">' + cell(v, i).replace(/^–$/, fmtMoney(0, cur)) + '</td>'; }).join("") +
-      '<td class="money">' + fmtMoney(grandTot, cur) + '</td></tr></tfoot></table></div></section>';
+    function curOf(e) { return ctx.mode === "USD" ? "USD" : (ctx.mode === "DEF" && rate > 0 && usdDefault(e.name) ? "USD" : "PHP"); }
+    var buckets = POC_GROUPS.map(function () { return []; });
+    Object.keys(byId).forEach(function (id) {
+      var e = byId[id]; e.cur = curOf(e);
+      buckets[pocKey(e.name) === POC_GROUPS[0].key ? 0 : 1].push(e);
+    });
+    var html = '<p class="hint" style="margin-top:14px">Total per player, grouped by admin. Red Diamonds are listed separately and are not in the totals.' +
+      (ctx.mode === "DEF" && rate > 0 ? ' Paid in USD by default: ' + esc(USD_DEFAULT.join(", ")) + '.' : '') + '</p>';
+    buckets.forEach(function (list, gi) {
+      if (!list.length) return;
+      var g = POC_GROUPS[gi], key = "payAll:" + g.key, col = isCollapsed(key, false);
+      list.sort(function (a, b) { return b.php - a.php || b.rd - a.rd || a.name.localeCompare(b.name); });
+      html += '<section class="paytype"><h3>' + tgBtn(key, g.title, col) + esc(g.title) + '<span class="meta">' + list.length + ' players paid</span></h3>';
+      if (!col) {
+        var tot = { PHP: TYPES.map(function () { return 0; }), USD: TYPES.map(function () { return 0; }) };
+        var grand = { PHP: 0, USD: 0 }, used = { PHP: false, USD: false }, rdSum = 0;
+        var body = list.map(function (e) {
+          var cv = e.cur === "USD" ? function (c) { return Math.round(c / rate); } : function (c) { return c; };
+          var gtot = 0;
+          var cells = e.raw.map(function (c, i) {
+            if (results[i].unit === "RD") { rdSum += c; return c ? fmtRD(c) : "–"; }
+            var v = cv(c); tot[e.cur][i] += v; gtot += v;
+            return v ? fmtMoney(v, e.cur) : "–";
+          });
+          grand[e.cur] += gtot; used[e.cur] = true;
+          return '<tr><td class="first"><strong>' + esc(e.name) + '</strong></td><td>' + e.cur + '</td>' +
+            cells.map(function (c) { return '<td class="money">' + c + '</td>'; }).join("") +
+            '<td class="money"><strong>' + fmtMoney(gtot, e.cur) + '</strong></td></tr>';
+        }).join("");
+        var multi = used.PHP && used.USD, rdShown = false, foot = "";
+        ["PHP", "USD"].forEach(function (c) {
+          if (!used[c]) return;
+          foot += '<tr><td class="first">Total' + (multi ? ' (' + c + ' players)' : '') + '</td><td></td>' +
+            TYPES.map(function (t, i) {
+              if (results[i].unit === "RD") return '<td class="money">' + (rdShown ? "" : fmtRD(rdSum)) + '</td>';
+              return '<td class="money">' + fmtMoney(tot[c][i], c) + '</td>';
+            }).join("") + '<td class="money">' + fmtMoney(grand[c], c) + '</td></tr>';
+          rdShown = true;
+        });
+        html += '<div class="wrap"><table><thead><tr><th class="first">Player (IGN)</th><th>Pay in</th>' +
+          TYPES.map(function (t, i) { return '<th class="money">' + esc(t) + (results[i].unit === "RD" ? " (RD)" : "") + '</th>'; }).join("") +
+          '<th class="money">Total</th></tr></thead><tbody>' + body + '</tbody><tfoot>' + foot + '</tfoot></table></div>';
+      }
+      html += '</section>';
+    });
+    out.innerHTML = html;
   }
 
   function renderPayTables(w) {
     var ctx = payCtx(w), msgs = [];
     if (w && ctx.usdMissing) msgs.push(canEdit ? "Enter the USD rate above to see the USD view." : "The USD rate has not been set for this week.");
-    var miss = missingAdmins();
-    if (canEdit && miss.length) msgs.push("Admin character not found in the player list: " + miss.join(", ") + ". Add them as players so they receive the admin dividend.");
+    if (w && ctx.mode === "DEF" && !(ctx.rate > 0)) {
+      msgs.push(canEdit ? "Enter the USD rate above so " + USD_DEFAULT.join(", ") + " are shown in USD. Until then everyone is shown in PHP."
+        : "The USD rate has not been set for this week, so everyone is shown in PHP.");
+    }
+    if (canEdit) {
+      var miss = missingAdmins();
+      if (miss.length) msgs.push("Admin character not found in the player list: " + miss.join(", ") + ". Add them as players so they receive the admin dividend.");
+      var have = state.players.map(function (p) { return nameKey(p.name); }), seen = {};
+      var lost = POC_GROUPS[0].members.concat(USD_DEFAULT).filter(function (n) {
+        var k = nameKey(n); if (seen[k] || have.indexOf(k) !== -1) return false; seen[k] = true; return true;
+      });
+      if (lost.length) msgs.push("Names not found in the player list, check the spelling: " + lost.join(", ") + ".");
+    }
     $("payNote").textContent = msgs.join(" ");
     var results = TYPES.map(function (t, i) {
       var r = w ? computePayroll(w, t) : { rows: [], bosses: [], sales: 0, special: 0, pool: 0, eligibleCount: 0, share: 0, rem: 0, minAtt: 0, unit: typeCfg(t).unit, hasSpecial: typeCfg(t).special };
       renderTypeTable(i, w, ctx, r);
+      var c = isCollapsed("pay:" + t, false), bd = $("payBody" + i), tb = $("payTg" + i);
+      if (bd) bd.hidden = c;
+      if (tb) { tb.textContent = c ? "▸" : "▾"; tb.setAttribute("aria-expanded", String(!c)); }
       return r;
     });
     renderPayAll(w, ctx, results);
@@ -1296,11 +1405,11 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
       $("payTypes").innerHTML = TYPES.map(function (t, i) {
         var tc = typeCfg(t), isRD = tc.unit === "RD", sel = "";
         if (tc.special) for (var k = 0; k < 10; k++) sel += '<label class="sel">Rank ' + (k + 1) + '<select data-rank="' + k + '" data-ti="' + i + '">' + opts + '</select></label>';
-        return '<section class="paytype"><h3>' + esc(t) + '<span class="meta" id="payMeta' + i + '"></span></h3>' +
+        return '<section class="paytype"><h3><button class="ghost small tg" id="payTg' + i + '" data-tg="pay:' + esc(t) + '" aria-expanded="true" aria-label="Hide ' + esc(t) + '">▾</button>' + esc(t) + '<span class="meta" id="payMeta' + i + '"></span></h3><div id="payBody' + i + '">' +
           '<div class="controls adminonly"><div><label for="paySales' + i + '">' + esc(t) + (isRD ? " Red Diamonds (RD)" : " sales (PHP)") + '</label>' +
           '<input id="paySales' + i + '" type="number" min="0" step="' + (isRD ? "1" : "any") + '" inputmode="decimal" placeholder="' + (isRD ? "0" : "0.00") + '" data-sales="' + i + '"></div>' +
           (tc.special ? '<div><label>Top 10 players for ' + esc(t) + ' (in rank order)</label><div class="rankgrid" id="rankGrid' + i + '">' + sel + '</div></div>' : "") +
-          '</div><p class="stats" id="paySum' + i + '"></p><div id="payTbl' + i + '"></div></section>';
+          '</div><p class="stats" id="paySum' + i + '"></p><div id="payTbl' + i + '"></div></div></section>';
       }).join("");
       payUI.sig = sig;
     }
@@ -1324,7 +1433,10 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
       ? keys.map(function (k) { return '<option value="' + k + '">' + weekLabel(k) + '</option>'; }).join("")
       : '<option value="">No weeks yet</option>';
     if (w) $("payWeek").value = w;
-    $("payCur").value = state.payCur === "USD" ? "USD" : "PHP";
+    $("payCur").value = state.payMode;
+    var pcol = isCollapsed("payroll", true);
+    $("payBody").hidden = pcol; $("payTgMain").textContent = pcol ? "▸" : "▾";
+    $("payTgMain").setAttribute("aria-expanded", String(!pcol)); $("payTgMain").setAttribute("aria-label", (pcol ? "Show" : "Hide") + " Payroll");
     renderPayInputs(w);
     renderPayTables(w);
   }
@@ -1334,7 +1446,14 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
   }).join("");
 
   $("payWeek").addEventListener("change", function () { payWeek = $("payWeek").value; renderPayroll(); });
-  $("payCur").addEventListener("change", function () { state.payCur = $("payCur").value; save(); renderPayroll(); });
+  $("payCur").addEventListener("change", function () { state.payMode = $("payCur").value; save(); renderPayroll(); });
+  $("payroll").addEventListener("click", function (e) {
+    var tg = e.target.closest("button[data-tg]");
+    if (!tg) return;
+    var k = tg.getAttribute("data-tg");
+    state.collapsed[k] = !isCollapsed(k, k === "payroll");
+    save(); renderPayroll();
+  });
 
   $("payroll").addEventListener("input", function (e) {
     if (!canEdit) return;
@@ -1389,15 +1508,23 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
       });
       out.push("");
     });
-    var names = Object.keys(grand).sort(function (a, b) { return grand[b].php - grand[a].php || grand[b].rd - grand[a].rd || a.localeCompare(b); });
+    var names = Object.keys(grand);
     if (names.length) {
-      out.push(q("All types, total per player"));
-      var gh = ["IGN", "Total (PHP, without Red Diamonds)"]; if (rate > 0) gh.push("Total (USD)"); gh.push("Conquest Red Diamonds");
+      var mode = state.payMode;
+      out.push(q("All types, total per player by admin"));
+      var gh = ["Group", "IGN", "Pay in", "Amount to pay", "Total (PHP)"];
+      if (rate > 0) gh.push("Total (USD)");
+      gh.push("Conquest Red Diamonds");
       out.push(gh.map(q).join(","));
-      names.forEach(function (nm) {
-        var line = [nm, (grand[nm].php / 100).toFixed(2)];
-        if (rate > 0) line.push((grand[nm].php / 100 / rate).toFixed(2));
-        line.push(grand[nm].rd);
+      names.map(function (nm) {
+        return { nm: nm, grp: pocKey(nm), usd: mode === "USD" || (mode === "DEF" && rate > 0 && usdDefault(nm)), g: grand[nm] };
+      }).sort(function (a, b) {
+        return (a.grp === b.grp ? 0 : (a.grp === POC_GROUPS[0].key ? -1 : 1)) || b.g.php - a.g.php || b.g.rd - a.g.rd || a.nm.localeCompare(b.nm);
+      }).forEach(function (r) {
+        var amt = r.usd ? (rate > 0 ? (r.g.php / 100 / rate).toFixed(2) : "") : (r.g.php / 100).toFixed(2);
+        var line = [r.grp, r.nm, r.usd && rate > 0 ? "USD" : "PHP", amt, (r.g.php / 100).toFixed(2)];
+        if (rate > 0) line.push((r.g.php / 100 / rate).toFixed(2));
+        line.push(r.g.rd);
         out.push(line.map(q).join(","));
       });
     }
@@ -1427,7 +1554,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
   }
 
   function rosterDoc() {
-    return { players: state.players, bosses: state.bosses, weekStart: Number(state.weekStart), payroll: state.payroll, payrollCfg: state.payrollCfg };
+    return { players: state.players, bosses: state.bosses, weekStart: Number(state.weekStart), payroll: state.payroll, payrollCfg: state.payrollCfg, locked: !!state.locked };
   }
   function desiredDocs() {
     var docs = {};
@@ -1480,7 +1607,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
       if (s && s.players && s.bosses && s.marks && (s.players.length || s.bosses.length)) {
         state.players = s.players; state.bosses = s.bosses; state.marks = s.marks;
         state.weekStart = s.weekStart === undefined ? 1 : s.weekStart;
-        state.payroll = s.payroll || {}; state.payrollCfg = s.payrollCfg || null;
+        state.payroll = s.payroll || {}; state.payrollCfg = s.payrollCfg || null; state.locked = !!s.locked;
         migrate(); rerender(); syncUp();
       }
     } catch (e) {}
@@ -1493,7 +1620,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com", "mrvgamingofficial@gmail.com"];
       var d = snap.data();
       state.players = d.players || []; state.bosses = d.bosses || [];
       state.weekStart = d.weekStart === undefined ? 1 : d.weekStart;
-      state.payroll = d.payroll || {}; state.payrollCfg = d.payrollCfg || null;
+      state.payroll = d.payroll || {}; state.payrollCfg = d.payrollCfg || null; state.locked = !!d.locked;
       migrate();
       cloud.cache["roster/main"] = canon(rosterDoc());
     } else {
