@@ -157,7 +157,7 @@
 
   <section class="panel" id="payroll" style="margin-top:24px">
     <h2>Payroll</h2>
-    <p class="hint">Each boss type has its own sales and its own top 10. For each type, the special dividends (top 10 and admins) are taken off that type's sales first. What is left is split equally among players at or above the minimum attendance for that type's bosses in the week.</p>
+    <p class="hint">El Sera and Kransia: the special dividends (top 10 and admins) come off the sales first, then the rest is split equally among eligible players. A top 10 player only gets a dividend if they meet the minimum attendance. Rift and Conquest: everything is split equally among eligible players, and Conquest is counted in Red Diamonds.</p>
     <div class="toolbar">
       <label for="payWeek">Week</label>
       <select id="payWeek"></select>
@@ -182,15 +182,14 @@
           <input id="cfgMin" type="number" min="0" max="100" step="any">
           <label for="cfgAdmin">Admin dividend, each (% of sales)</label>
           <input id="cfgAdmin" type="number" min="0" step="any">
-          <label class="hint"><input type="checkbox" id="cfgReq"> Special dividends also require the minimum attendance</label>
         </div>
         <div>
-          <label>Top 10 dividend by rank (% of sales)</label>
+          <label>Top 10 dividend by rank (% of sales, El Sera and Kransia)</label>
           <div class="rankgrid" id="rankPctGrid"></div>
         </div>
         <div>
-          <label>Admins (get the admin dividend)</label>
-          <div class="rankgrid" id="adminList"></div>
+          <label>Admins (fixed)</label>
+          <p class="hint" id="adminFixed"></p>
         </div>
       </div>
     </details>
@@ -1086,8 +1085,25 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
   });
 
   /* ---------- Payroll (one payroll per boss type) ---------- */
+  var ADMIN_NAMES = ["Aftermathキ", "MrV"];
+  var TYPE_CFG = {
+    "El Sera": { special: true, unit: "PHP" },
+    "Kransia": { special: true, unit: "PHP" },
+    "Conquest": { special: false, unit: "RD" },
+    "Rift": { special: false, unit: "PHP" }
+  };
+  function typeCfg(t) { return TYPE_CFG[t] || { special: false, unit: "PHP" }; }
+  function nameKey(n) { return String(n).normalize("NFKC").trim().toLowerCase(); }
+  function adminIds() {
+    var keys = ADMIN_NAMES.map(nameKey);
+    return state.players.filter(function (p) { return keys.indexOf(nameKey(p.name)) !== -1; }).map(function (p) { return p.id; });
+  }
+  function missingAdmins() {
+    var have = state.players.map(function (p) { return nameKey(p.name); });
+    return ADMIN_NAMES.filter(function (n) { return have.indexOf(nameKey(n)) === -1; });
+  }
   function defaultCfg() {
-    return { minAtt: 75, adminPct: 1.5, reqAtt: false, rankPct: [6, 5, 4, 2, 2, 2, 1.5, 1.5, 1.5, 1.5], admins: [] };
+    return { minAtt: 75, adminPct: 1.5, rankPct: [6, 5, 4, 2, 2, 2, 1.5, 1.5, 1.5, 1.5] };
   }
   var payWeek = null, payUI = { sig: "" };
   function payWeekKey() {
@@ -1114,39 +1130,44 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
     return t;
   }
 
-  /* All money is worked out in centavos (whole numbers) to avoid rounding drift. */
+  /* Money is worked out in centavos (PHP) or whole units (Red Diamonds) to avoid rounding drift. */
   function computePayroll(w, type) {
-    var cfg = state.payrollCfg, tp = typePayOf(w, type, false) || { sales: 0, top: [] };
+    var cfg = state.payrollCfg, tc = typeCfg(type), tp = typePayOf(w, type, false) || { sales: 0, top: [] };
+    var k = tc.unit === "RD" ? 1 : 100;
     var bosses = state.bosses.filter(function (b) { return b.type === type && weekOf(b.date) === w; });
-    var sales = Math.round((Number(tp.sales) || 0) * 100);
+    var sales = Math.round((Number(tp.sales) || 0) * k);
     var minAtt = Number(cfg.minAtt) || 0;
     var rows = state.players.map(function (p) {
       var a = attended(p, bosses);
       return { p: p, att: pct(p, bosses), elig: bosses.length > 0 && a * 100 >= minAtt * bosses.length,
-        roles: [], specPct: 0, special: 0, base: 0, total: 0 };
+        roles: [], forfeit: [], specPct: 0, special: 0, base: 0, total: 0 };
     });
     var byId = {};
     rows.forEach(function (r) { byId[r.p.id] = r; });
-    function giveSpecial(id, pc, role) {
+    function giveSpecial(id, pc, role, needAtt) {
       var r = byId[id];
       if (!r || !(pc > 0)) return;
-      if (cfg.reqAtt && !r.elig) return;
+      if (needAtt && !r.elig) { r.forfeit.push(role); return; }
       r.roles.push(role); r.specPct += pc; r.special += Math.round(sales * pc / 100);
     }
-    (tp.top || []).forEach(function (id, i) { if (id) giveSpecial(id, Number(cfg.rankPct[i]) || 0, "Top " + (i + 1)); });
-    (cfg.admins || []).forEach(function (id) { giveSpecial(id, Number(cfg.adminPct) || 0, "Admin"); });
-    var special = rows.reduce(function (s, r) { return s + r.special; }, 0);
+    if (tc.special) {
+      (tp.top || []).forEach(function (id, i) { if (id) giveSpecial(id, Number(cfg.rankPct[i]) || 0, "Top " + (i + 1), true); });
+      adminIds().forEach(function (id) { giveSpecial(id, Number(cfg.adminPct) || 0, "Admin", false); });
+    }
+    var special = rows.reduce(function (a, r) { return a + r.special; }, 0);
     var pool = Math.max(0, sales - special);
     var eligible = rows.filter(function (r) { return r.elig; });
     var share = eligible.length ? Math.floor(pool / eligible.length) : 0;
     rows.forEach(function (r) { if (r.elig) r.base = share; r.total = r.base + r.special; });
     rows.sort(function (a, b) { return b.total - a.total || a.p.name.localeCompare(b.p.name); });
-    return { rows: rows, bosses: bosses, sales: sales, special: special, pool: pool, eligibleCount: eligible.length, share: share, minAtt: minAtt };
+    return { rows: rows, bosses: bosses, sales: sales, special: special, pool: pool, eligibleCount: eligible.length,
+      share: share, rem: eligible.length ? pool - share * eligible.length : 0, minAtt: minAtt, unit: tc.unit, hasSpecial: tc.special };
   }
 
   function fmtMoney(c, cur) {
     return (cur === "USD" ? "$" : "₱") + (c / 100).toLocaleString(cur === "USD" ? "en-US" : "en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
+  function fmtRD(c) { return Math.round(c).toLocaleString("en-US") + " RD"; }
   function fmtPct(v) { return String(+Number(v).toFixed(2)) + "%"; }
 
   function payCtx(w) {
@@ -1158,47 +1179,61 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
 
   function renderTypeTable(i, w, ctx, r) {
     var t = TYPES[i], sum = $("paySum" + i), out = $("payTbl" + i), meta = $("payMeta" + i), cur = ctx.cur;
+    var isRD = r.unit === "RD";
     if (!w) { out.innerHTML = ""; sum.textContent = ""; meta.textContent = ""; return; }
     meta.textContent = r.bosses.length ? r.bosses.length + " bosses this week" : "no bosses this week";
-    out.hidden = sum.hidden = ctx.usdMissing;
-    if (ctx.usdMissing) return;
+    var hide = ctx.usdMissing && !isRD;
+    out.hidden = sum.hidden = hide;
+    if (hide) return;
     if (!r.bosses.length) {
       out.innerHTML = '<div class="wrap"><div class="empty">No ' + esc(t) + ' bosses in this week.</div></div>';
       sum.textContent = ""; return;
     }
-    var conv = ctx.conv, tot = { base: 0, special: 0, total: 0 };
-    var shown = r.rows.filter(function (x) { return x.elig || x.special > 0; });
+    var cv = isRD ? function (c) { return c; } : ctx.conv;
+    var F = isRD ? fmtRD : function (c) { return fmtMoney(c, cur); };
+    var unitLabel = isRD ? "RD" : cur;
+    var tot = { base: 0, special: 0, total: 0 };
+    var shown = r.rows.filter(function (x) { return x.elig || x.special > 0 || x.forfeit.length; });
     var body = shown.map(function (x) {
-      var b = conv(x.base), sp = conv(x.special), tt = conv(x.total);
+      var b = cv(x.base), sp = cv(x.special), tt = cv(x.total);
       tot.base += b; tot.special += sp; tot.total += tt;
+      var role = x.roles.concat(x.forfeit.map(function (f) { return f + " (not eligible)"; }));
+      var el = x.elig ? '<span class="yes" role="img" aria-label="Eligible">✓</span>' : '<span class="no" role="img" aria-label="Not eligible">–</span>';
+      var attCell = '<td class="pct ' + cls(x.att) + '">' + x.att.toFixed(1) + '%</td>';
+      if (!r.hasSpecial) {
+        return '<tr><td class="first"><strong>' + esc(x.p.name) + '</strong></td>' + attCell + '<td>' + el + '</td><td class="money"><strong>' + F(tt) + '</strong></td></tr>';
+      }
       return '<tr><td class="first"><strong>' + esc(x.p.name) + '</strong></td>' +
-        '<td>' + (x.roles.length ? esc(x.roles.join(" · ")) : "–") + '</td>' +
-        '<td class="pct ' + cls(x.att) + '">' + x.att.toFixed(1) + '%</td>' +
-        '<td>' + (x.elig ? '<span class="yes" role="img" aria-label="Eligible">✓</span>' : '<span class="no" role="img" aria-label="Not eligible">–</span>') + '</td>' +
-        '<td class="money">' + fmtMoney(b, cur) + '</td>' +
+        '<td>' + (role.length ? esc(role.join(" · ")) : "–") + '</td>' + attCell + '<td>' + el + '</td>' +
+        '<td class="money">' + F(b) + '</td>' +
         '<td>' + (x.specPct ? fmtPct(x.specPct) : "–") + '</td>' +
-        '<td class="money">' + fmtMoney(sp, cur) + '</td>' +
-        '<td class="money"><strong>' + fmtMoney(tt, cur) + '</strong></td></tr>';
+        '<td class="money">' + F(sp) + '</td>' +
+        '<td class="money"><strong>' + F(tt) + '</strong></td></tr>';
     }).join("");
-    out.innerHTML = '<div class="wrap"><table><thead><tr><th class="first">Player (IGN)</th><th>Role</th><th>Attendance</th><th>Eligible</th>' +
-      '<th class="money">Sales share</th><th>Special %</th><th class="money">Special dividend</th><th class="money">Total (' + cur + ')</th></tr></thead><tbody>' +
-      (body || '<tr><td colspan="8" class="empty">Nobody is eligible yet.</td></tr>') +
-      '</tbody><tfoot><tr><td class="first">Total</td><td></td><td></td><td></td><td class="money">' + fmtMoney(tot.base, cur) + '</td><td></td><td class="money">' +
-      fmtMoney(tot.special, cur) + '</td><td class="money">' + fmtMoney(tot.total, cur) + '</td></tr></tfoot></table></div>';
+    if (r.hasSpecial) {
+      out.innerHTML = '<div class="wrap"><table><thead><tr><th class="first">Player (IGN)</th><th>Role</th><th>Attendance</th><th>Eligible</th>' +
+        '<th class="money">Sales share</th><th>Special %</th><th class="money">Special dividend</th><th class="money">Total (' + unitLabel + ')</th></tr></thead><tbody>' +
+        (body || '<tr><td colspan="8" class="empty">Nobody is eligible yet.</td></tr>') +
+        '</tbody><tfoot><tr><td class="first">Total</td><td></td><td></td><td></td><td class="money">' + F(tot.base) + '</td><td></td><td class="money">' +
+        F(tot.special) + '</td><td class="money">' + F(tot.total) + '</td></tr></tfoot></table></div>';
+    } else {
+      out.innerHTML = '<div class="wrap"><table><thead><tr><th class="first">Player (IGN)</th><th>Attendance</th><th>Eligible</th>' +
+        '<th class="money">Share (' + unitLabel + ')</th></tr></thead><tbody>' +
+        (body || '<tr><td colspan="4" class="empty">Nobody is eligible yet.</td></tr>') +
+        '</tbody><tfoot><tr><td class="first">Total, ' + shown.length + ' players</td><td></td><td></td><td class="money">' + F(tot.total) + '</td></tr></tfoot></table></div>';
+    }
 
     var parts = [];
     if (!r.sales) {
-      parts.push(canEdit ? "Enter the sales for " + t + " to work out its payroll." : "No " + t + " sales posted yet.");
+      parts.push(canEdit ? "Enter the " + (isRD ? "Red Diamonds" : "sales") + " for " + t + " to work out its payroll." : "No " + t + " " + (isRD ? "Red Diamonds" : "sales") + " posted yet.");
     } else {
-      parts.push("Sales " + fmtMoney(conv(r.sales), cur));
-      parts.push("special dividends " + fmtMoney(conv(r.special), cur));
-      parts.push("split pool " + fmtMoney(conv(r.pool), cur));
-      parts.push(r.eligibleCount + " eligible at " + fmtPct(r.minAtt) + " or more" + (r.eligibleCount ? ", " + fmtMoney(conv(r.share), cur) + " each" : ""));
+      parts.push((isRD ? "Red Diamonds " : "Sales ") + F(cv(r.sales)));
+      if (r.hasSpecial) { parts.push("special dividends " + F(cv(r.special))); parts.push("split pool " + F(cv(r.pool))); }
+      parts.push(r.eligibleCount + " eligible at " + fmtPct(r.minAtt) + " or more" + (r.eligibleCount ? ", " + F(cv(r.share)) + " each" : ""));
+      if (isRD && r.rem > 0) parts.push(r.rem + " RD left over (not divisible)");
     }
-    var hiddenN = r.rows.length - shown.length;
-    if (hiddenN > 0) parts.push(hiddenN + " players not eligible and not shown");
     var note = "";
-    if (r.sales && r.pool > 0 && !r.eligibleCount) note = " · Nobody reached the minimum attendance, so the split pool is unallocated.";
+    if (r.sales && r.pool > 0 && !r.eligibleCount) note = " · Nobody reached the minimum attendance, so " + (r.hasSpecial ? "the split pool" : "the amount") + " is unallocated.";
     if (r.sales && r.special > r.sales) note += " · Special dividends are more than the sales.";
     sum.textContent = parts.join(" · ") + note;
   }
@@ -1209,41 +1244,48 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
     if (!w || ctx.usdMissing || !any) { out.innerHTML = ""; return; }
     var cur = ctx.cur, byId = {};
     results.forEach(function (r, i) {
+      var isRD = r.unit === "RD";
       r.rows.forEach(function (x) {
         if (!x.total) return;
-        var e = byId[x.p.id] || (byId[x.p.id] = { name: x.p.name, cells: TYPES.map(function () { return 0; }), grand: 0 });
-        var v = ctx.conv(x.total);
-        e.cells[i] += v; e.grand += v;
+        var e = byId[x.p.id] || (byId[x.p.id] = { name: x.p.name, cells: TYPES.map(function () { return 0; }), grand: 0, rd: 0 });
+        var v = isRD ? x.total : ctx.conv(x.total);
+        e.cells[i] += v;
+        if (isRD) e.rd += v; else e.grand += v;
       });
     });
     var list = Object.keys(byId).map(function (k) { return byId[k]; })
-      .sort(function (a, b) { return b.grand - a.grand || a.name.localeCompare(b.name); });
+      .sort(function (a, b) { return b.grand - a.grand || b.rd - a.rd || a.name.localeCompare(b.name); });
     var colTot = TYPES.map(function () { return 0; }), grandTot = 0;
+    function cell(v, i) { return v ? (results[i].unit === "RD" ? fmtRD(v) : fmtMoney(v, cur)) : "–"; }
     var body = list.map(function (e) {
       e.cells.forEach(function (v, i) { colTot[i] += v; });
       grandTot += e.grand;
       return '<tr><td class="first"><strong>' + esc(e.name) + '</strong></td>' +
-        e.cells.map(function (v) { return '<td class="money">' + (v ? fmtMoney(v, cur) : "–") + '</td>'; }).join("") +
+        e.cells.map(function (v, i) { return '<td class="money">' + cell(v, i) + '</td>'; }).join("") +
         '<td class="money"><strong>' + fmtMoney(e.grand, cur) + '</strong></td></tr>';
     }).join("");
-    out.innerHTML = '<section class="paytype"><h3>All types, total per player<span class="meta">' + list.length + ' players paid · ' + cur + '</span></h3><div class="wrap"><table><thead><tr><th class="first">Player (IGN)</th>' +
-      TYPES.map(function (t) { return '<th class="money">' + esc(t) + '</th>'; }).join("") + '<th class="money">Total (' + cur + ')</th></tr></thead><tbody>' + body +
-      '</tbody><tfoot><tr><td class="first">Total</td>' + colTot.map(function (v) { return '<td class="money">' + fmtMoney(v, cur) + '</td>'; }).join("") +
+    var hasRD = results.some(function (r) { return r.unit === "RD"; });
+    out.innerHTML = '<section class="paytype"><h3>All types, total per player<span class="meta">' + list.length + ' players paid · ' + cur + (hasRD ? ' · Red Diamonds are listed separately and not in the total' : '') + '</span></h3><div class="wrap"><table><thead><tr><th class="first">Player (IGN)</th>' +
+      TYPES.map(function (t, i) { return '<th class="money">' + esc(t) + (results[i].unit === "RD" ? " (RD)" : "") + '</th>'; }).join("") + '<th class="money">Total (' + cur + ')</th></tr></thead><tbody>' + body +
+      '</tbody><tfoot><tr><td class="first">Total</td>' + colTot.map(function (v, i) { return '<td class="money">' + cell(v, i).replace(/^–$/, fmtMoney(0, cur)) + '</td>'; }).join("") +
       '<td class="money">' + fmtMoney(grandTot, cur) + '</td></tr></tfoot></table></div></section>';
   }
 
   function renderPayTables(w) {
-    var ctx = payCtx(w);
-    $("payNote").textContent = w && ctx.usdMissing ? (canEdit ? "Enter the USD rate above to see the USD view." : "The USD rate has not been set for this week.") : "";
+    var ctx = payCtx(w), msgs = [];
+    if (w && ctx.usdMissing) msgs.push(canEdit ? "Enter the USD rate above to see the USD view." : "The USD rate has not been set for this week.");
+    var miss = missingAdmins();
+    if (canEdit && miss.length) msgs.push("Admin character not found in the player list: " + miss.join(", ") + ". Add them as players so they receive the admin dividend.");
+    $("payNote").textContent = msgs.join(" ");
     var results = TYPES.map(function (t, i) {
-      var r = w ? computePayroll(w, t) : { rows: [], bosses: [], sales: 0, special: 0, pool: 0, eligibleCount: 0, share: 0, minAtt: 0 };
+      var r = w ? computePayroll(w, t) : { rows: [], bosses: [], sales: 0, special: 0, pool: 0, eligibleCount: 0, share: 0, rem: 0, minAtt: 0, unit: typeCfg(t).unit, hasSpecial: typeCfg(t).special };
       renderTypeTable(i, w, ctx, r);
       return r;
     });
     renderPayAll(w, ctx, results);
   }
 
-  function setVal(el, v) { if (document.activeElement !== el) el.value = v; }
+  function setVal(el, v) { if (el && document.activeElement !== el) el.value = v; }
 
   function renderPayInputs(w) {
     var cfg = state.payrollCfg, pay = w ? payOf(w, false) : null;
@@ -1252,34 +1294,27 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
     if (payUI.sig !== sig) {
       var opts = '<option value="">— none —</option>' + sorted.map(function (p) { return '<option value="' + p.id + '">' + esc(p.name) + '</option>'; }).join("");
       $("payTypes").innerHTML = TYPES.map(function (t, i) {
-        var sel = "";
-        for (var k = 0; k < 10; k++) sel += '<label class="sel">Rank ' + (k + 1) + '<select data-rank="' + k + '" data-ti="' + i + '">' + opts + '</select></label>';
+        var tc = typeCfg(t), isRD = tc.unit === "RD", sel = "";
+        if (tc.special) for (var k = 0; k < 10; k++) sel += '<label class="sel">Rank ' + (k + 1) + '<select data-rank="' + k + '" data-ti="' + i + '">' + opts + '</select></label>';
         return '<section class="paytype"><h3>' + esc(t) + '<span class="meta" id="payMeta' + i + '"></span></h3>' +
-          '<div class="controls adminonly"><div><label for="paySales' + i + '">' + esc(t) + ' sales (PHP)</label>' +
-          '<input id="paySales' + i + '" type="number" min="0" step="any" inputmode="decimal" placeholder="0.00" data-sales="' + i + '"></div>' +
-          '<div><label>Top 10 players for ' + esc(t) + ' (in rank order)</label><div class="rankgrid" id="rankGrid' + i + '">' + sel + '</div></div></div>' +
-          '<p class="stats" id="paySum' + i + '"></p><div id="payTbl' + i + '"></div></section>';
+          '<div class="controls adminonly"><div><label for="paySales' + i + '">' + esc(t) + (isRD ? " Red Diamonds (RD)" : " sales (PHP)") + '</label>' +
+          '<input id="paySales' + i + '" type="number" min="0" step="' + (isRD ? "1" : "any") + '" inputmode="decimal" placeholder="' + (isRD ? "0" : "0.00") + '" data-sales="' + i + '"></div>' +
+          (tc.special ? '<div><label>Top 10 players for ' + esc(t) + ' (in rank order)</label><div class="rankgrid" id="rankGrid' + i + '">' + sel + '</div></div>' : "") +
+          '</div><p class="stats" id="paySum' + i + '"></p><div id="payTbl' + i + '"></div></section>';
       }).join("");
-      $("adminList").innerHTML = sorted.length ? sorted.map(function (p) {
-        return '<label class="hint"><input type="checkbox" data-admin="' + p.id + '"> ' + esc(p.name) + '</label>';
-      }).join("") : '<span class="hint">Add players first.</span>';
       payUI.sig = sig;
     }
     TYPES.forEach(function (t, i) {
       var tp = w ? typePayOf(w, t, false) : null;
       setVal($("paySales" + i), tp && tp.sales ? tp.sales : "");
-      Array.prototype.forEach.call($("rankGrid" + i).querySelectorAll("select"), function (el, k) {
-        setVal(el, (tp && tp.top[k]) || "");
-      });
-    });
-    Array.prototype.forEach.call($("adminList").querySelectorAll("input[data-admin]"), function (el) {
-      if (document.activeElement !== el) el.checked = (cfg.admins || []).indexOf(el.getAttribute("data-admin")) !== -1;
+      var g = $("rankGrid" + i);
+      if (g) Array.prototype.forEach.call(g.querySelectorAll("select"), function (el, k) { setVal(el, (tp && tp.top[k]) || ""); });
     });
     Array.prototype.forEach.call($("rankPctGrid").querySelectorAll("input"), function (el, i) { setVal(el, cfg.rankPct[i]); });
     setVal($("payRate"), pay && pay.rate ? pay.rate : "");
     setVal($("cfgMin"), cfg.minAtt);
     setVal($("cfgAdmin"), cfg.adminPct);
-    if (document.activeElement !== $("cfgReq")) $("cfgReq").checked = !!cfg.reqAtt;
+    $("adminFixed").textContent = ADMIN_NAMES.join(", ") + ". To change the admins, the names are set in the page code.";
   }
 
   function renderPayroll() {
@@ -1322,12 +1357,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
       tp.top[i] = t.value;
     } else if (t.id === "cfgMin") { cfg.minAtt = n;
     } else if (t.id === "cfgAdmin") { cfg.adminPct = n;
-    } else if (t.id === "cfgReq") { cfg.reqAtt = t.checked;
     } else if (t.hasAttribute("data-rankpct")) { cfg.rankPct[Number(t.getAttribute("data-rankpct"))] = n;
-    } else if (t.hasAttribute("data-admin")) {
-      var id = t.getAttribute("data-admin");
-      cfg.admins = (cfg.admins || []).filter(function (x) { return x !== id; });
-      if (t.checked) cfg.admins.push(id);
     } else return;
     renderPayTables(w);
   });
@@ -1338,32 +1368,36 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
   $("payCsv").addEventListener("click", function () {
     var w = payWeekKey();
     if (!w) return;
-    function q(s) { return '"' + String(s).replace(/"/g, '""') + '"'; }
+    function q(v) { return '"' + String(v).replace(/"/g, '""') + '"'; }
     var pay = payOf(w, false), rate = Number(pay && pay.rate) || 0;
     var out = [], grand = {};
     TYPES.forEach(function (t) {
-      var r = computePayroll(w, t);
+      var r = computePayroll(w, t), isRD = r.unit === "RD", d = isRD ? 1 : 100;
       if (!r.bosses.length && !r.sales) return;
-      out.push(q(t) + "," + q("Sales (PHP)") + "," + q((r.sales / 100).toFixed(2)));
-      var head = ["IGN", "Role", "Attendance %", "Eligible", "Sales share (PHP)", "Special %", "Special dividend (PHP)", "Total (PHP)"];
-      if (rate > 0) head.push("Total (USD)");
+      out.push(q(t) + "," + q(isRD ? "Red Diamonds" : "Sales (PHP)") + "," + q(isRD ? r.sales : (r.sales / 100).toFixed(2)));
+      var head = r.hasSpecial ? ["IGN", "Role", "Attendance %", "Eligible", "Sales share (PHP)", "Special %", "Special dividend (PHP)", "Total (PHP)"] : ["IGN", "Attendance %", "Eligible", isRD ? "Share (RD)" : "Share (PHP)"];
+      if (!isRD && rate > 0) head.push("Total (USD)");
       out.push(head.map(q).join(","));
       r.rows.forEach(function (x) {
-        var line = [x.p.name, x.roles.join(" / "), x.att.toFixed(1), x.elig ? "Yes" : "No", (x.base / 100).toFixed(2),
-          +x.specPct.toFixed(2), (x.special / 100).toFixed(2), (x.total / 100).toFixed(2)];
-        if (rate > 0) line.push((x.total / 100 / rate).toFixed(2));
+        var amt = function (c) { return isRD ? String(c) : (c / 100).toFixed(2); };
+        var line = r.hasSpecial
+          ? [x.p.name, x.roles.concat(x.forfeit.map(function (f) { return f + " (not eligible)"; })).join(" / "), x.att.toFixed(1), x.elig ? "Yes" : "No", amt(x.base), +x.specPct.toFixed(2), amt(x.special), amt(x.total)]
+          : [x.p.name, x.att.toFixed(1), x.elig ? "Yes" : "No", amt(x.total)];
+        if (!isRD && rate > 0) line.push((x.total / 100 / rate).toFixed(2));
         out.push(line.map(q).join(","));
-        if (x.total) grand[x.p.name] = (grand[x.p.name] || 0) + x.total;
+        if (x.total) { var g = grand[x.p.name] || (grand[x.p.name] = { php: 0, rd: 0 }); if (isRD) g.rd += x.total; else g.php += x.total; }
       });
       out.push("");
     });
-    var names = Object.keys(grand).sort(function (a, b) { return grand[b] - grand[a] || a.localeCompare(b); });
+    var names = Object.keys(grand).sort(function (a, b) { return grand[b].php - grand[a].php || grand[b].rd - grand[a].rd || a.localeCompare(b); });
     if (names.length) {
       out.push(q("All types, total per player"));
-      out.push((rate > 0 ? ["IGN", "Total (PHP)", "Total (USD)"] : ["IGN", "Total (PHP)"]).map(q).join(","));
+      var gh = ["IGN", "Total (PHP, without Red Diamonds)"]; if (rate > 0) gh.push("Total (USD)"); gh.push("Conquest Red Diamonds");
+      out.push(gh.map(q).join(","));
       names.forEach(function (nm) {
-        var line = [nm, (grand[nm] / 100).toFixed(2)];
-        if (rate > 0) line.push((grand[nm] / 100 / rate).toFixed(2));
+        var line = [nm, (grand[nm].php / 100).toFixed(2)];
+        if (rate > 0) line.push((grand[nm].php / 100 / rate).toFixed(2));
+        line.push(grand[nm].rd);
         out.push(line.map(q).join(","));
       });
     }
