@@ -119,8 +119,16 @@
     <select id="sort" aria-label="Sort players">
       <option value="added">Order added</option>
       <option value="name">Name A–Z</option>
-      <option value="pctDesc">Highest attendance</option>
+      <option value="pctDesc" selected>Highest attendance</option>
       <option value="pctAsc">Lowest attendance</option>
+    </select>
+    <select id="attFilter" aria-label="Filter players by attendance">
+      <option value="all">All attendance</option>
+      <option value="ge75">75% and above</option>
+      <option value="lt75">Below 75%</option>
+      <option value="mid">50% to 74%</option>
+      <option value="lt50">Below 50%</option>
+      <option value="zero">0% (never attended)</option>
     </select>
     <button class="ghost adminonly" id="importBtn" type="button">Import screenshot</button>
     <button class="ghost" id="exportCsv" type="button">Export CSV</button>
@@ -177,9 +185,11 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
 /* ===== END SETUP ===== */
 (function () {
   var KEY = "bossAttendance.v1";
-  var TYPES = ["El Sera", "Kransia", "Bahel", "Conquest"];
+  var TYPES = ["El Sera", "Kransia", "Conquest", "Rift"];
   var state = { players: [], bosses: [], marks: {}, weekStart: 1, view: "bosses", week: "latest", typeFilter: "all" };
   function migrate() {
+    state.bosses.forEach(function (b) { if (b.type === "Bahel") b.type = "Rift"; });
+    if (state.typeFilter === "Bahel") state.typeFilter = "Rift";
     state.bosses.forEach(function (b) { if (TYPES.indexOf(b.type) === -1) b.type = TYPES[0]; });
     if (state.typeFilter !== "all" && TYPES.indexOf(state.typeFilter) === -1) state.typeFilter = "all";
   }
@@ -266,7 +276,18 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
 
   function visiblePlayers(bosses) {
     var q = $("search").value.trim().toLowerCase();
-    var list = state.players.filter(function (p) { return !q || p.name.toLowerCase().indexOf(q) !== -1; });
+    var f = $("attFilter").value, n = bosses.length;
+    function attOk(p) {
+      if (f === "all") return true;
+      var a100 = attended(p, bosses) * 100;
+      if (f === "ge75") return n > 0 && a100 >= 75 * n;
+      if (f === "lt75") return n === 0 || a100 < 75 * n;
+      if (f === "mid") return n > 0 && a100 >= 50 * n && a100 < 75 * n;
+      if (f === "lt50") return n === 0 || a100 < 50 * n;
+      if (f === "zero") return a100 === 0;
+      return true;
+    }
+    var list = state.players.filter(function (p) { return (!q || p.name.toLowerCase().indexOf(q) !== -1) && attOk(p); });
     var m = $("sort").value;
     if (m === "name") list.sort(function (a, b) { return a.name.localeCompare(b.name); });
     if (m === "pctDesc") list.sort(function (a, b) { return pct(b, bosses) - pct(a, bosses) || a.name.localeCompare(b.name); });
@@ -359,7 +380,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
       var avg = state.players.length ? state.players.reduce(function (s, p) { return s + pct(p, bosses); }, 0) / state.players.length : 0;
       var meta = bosses.length ? bosses.length + ' bosses · average attendance ' + avg.toFixed(1) + '%' : '';
       return '<section class="typeblock"><h2>' + t + '<span class="meta">' + meta + '</span></h2><div class="wrap">' +
-        (bosses.length ? buildTable(bosses, players) : '<div class="empty">No ' + t + ' bosses in this week.</div>') +
+        (bosses.length ? (players.length ? buildTable(bosses, players) : '<div class="empty">No players match this filter.</div>') : '<div class="empty">No ' + t + ' bosses in this week.</div>') +
         '</div></section>';
     }).join("");
     $("stats").textContent = weekLabel(currentWeek()) + " · " + state.players.length + " players";
@@ -439,6 +460,10 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
   $("view").addEventListener("change", function () { state.view = $("view").value; save(); render(); });
   $("search").addEventListener("input", render);
   $("sort").addEventListener("change", render);
+  $("attFilter").addEventListener("change", function () {
+    if ($("attFilter").value !== "all") $("sort").value = "pctDesc";
+    render();
+  });
 
   /* ---------- Export / backup ---------- */
   function download(name, text, type) {
