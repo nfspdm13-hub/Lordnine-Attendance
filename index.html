@@ -277,7 +277,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
 (function () {
   var KEY = "bossAttendance.v1";
   var TYPES = ["El Sera", "Kransia", "Conquest", "Rift"];
-  var state = { players: [], bosses: [], marks: {}, weekStart: 1, view: "bosses", week: "latest", typeFilter: "all" };
+  var state = { players: [], bosses: [], marks: {}, weekStart: 1, view: "bosses", week: "latest", typeFilter: "all", payroll: {}, payrollCfg: defaultCfg(), payCur: "PHP" };
   function migrate() {
     state.bosses.forEach(function (b) { if (b.type === "Bahel") b.type = "Rift"; });
     if (state.typeFilter === "Bahel") state.typeFilter = "Rift";
@@ -1294,7 +1294,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
     renderPayTables(w);
   }
 
-  $("rankPctGrid").innerHTML = state.payrollCfg.rankPct.map(function (v, i) {
+  $("rankPctGrid").innerHTML = defaultCfg().rankPct.map(function (v, i) {
     return '<label class="sel">Rank ' + (i + 1) + ' (%)<input type="number" min="0" step="any" data-rankpct="' + i + '"></label>';
   }).join("");
 
