@@ -58,7 +58,13 @@
   .modalbox h2 { margin: 0 0 2px; font-size: 1.3rem; }
   .drop { border: 2px dashed var(--line); border-radius: 10px; padding: 22px; text-align: center; color: var(--muted); margin: 10px 0; }
   .drop.over { border-color: var(--accent); color: var(--ink); }
-  #saPreview { max-width: 100%; max-height: 260px; display: block; margin: 8px auto; border-radius: 6px; border: 1px solid var(--line); }
+  .thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  .thumb { position: relative; }
+  .thumb img { height: 90px; display: block; border-radius: 6px; border: 1px solid var(--line); }
+  .thumb button { position: absolute; top: 3px; right: 3px; padding: 0 6px; line-height: 1.5; background: var(--surface); }
+  .shotfig { margin: 0 0 18px; }
+  .shotfig figcaption { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; color: var(--muted); font-size: .9rem; }
+  .shotfig img { display: block; max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--line); }
   #preview { max-width: 100%; max-height: 220px; display: block; margin: 8px auto; border-radius: 6px; border: 1px solid var(--line); }
   .mrow { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .mrow input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
@@ -131,7 +137,7 @@
       <option value="lt50">Below 50%</option>
       <option value="zero">0% (never attended)</option>
     </select>
-    <button class="ghost adminonly" id="importBtn" type="button">Import screenshot</button>
+    <button class="ghost adminonly" id="importBtn" type="button">Import screenshots</button>
     <button class="ghost" id="exportCsv" type="button">Export CSV</button>
     <button class="ghost adminonly" id="backup" type="button">Backup file</button>
     <button class="ghost adminonly" id="restoreBtn" type="button">Restore backup</button>
@@ -151,18 +157,18 @@
 
 <div class="modal" id="modal" hidden role="dialog" aria-modal="true" aria-labelledby="mTitle">
   <div class="modalbox">
-    <h2 id="mTitle">Import attendance from a screenshot</h2>
+    <h2 id="mTitle">Import attendance from screenshots</h2>
     <label for="mBossSel" class="hint">Boss to mark attendance for</label>
     <select id="mBossSel"></select>
     <div class="drop" id="drop" tabindex="0">
-      Paste a screenshot (Ctrl+V), drop an image here, or
-      <button class="ghost small" id="pickBtn" type="button">choose a file</button>
-      <input id="imgFile" type="file" accept="image/*" hidden>
+      Paste screenshots (Ctrl+V), drop images here, or
+      <button class="ghost small" id="pickBtn" type="button">choose files</button>
+      <input id="imgFile" type="file" accept="image/*" multiple hidden>
     </div>
-    <img id="preview" alt="Screenshot preview" hidden>
+    <div class="thumbs" id="thumbs"></div>
     <p class="stats" id="status" aria-live="polite"></p>
     <div id="results"></div>
-    <label id="saveShotRow" class="hint" hidden><input type="checkbox" id="saveShot" checked> Save this screenshot with the boss so members can view it</label>
+    <label id="saveShotRow" class="hint" hidden><input type="checkbox" id="saveShot" checked> Save these screenshots with the boss so members can view them</label>
     <label id="replaceRow" class="hint" hidden><input type="checkbox" id="replaceMarks"> Clear existing check marks for this boss first</label>
     <div class="mActions">
       <button id="applyBtn" type="button" hidden>Apply check marks</button>
@@ -173,29 +179,27 @@
 
 <div class="modal" id="shotModal" hidden role="dialog" aria-modal="true" aria-labelledby="shotTitle">
   <div class="modalbox" style="max-width:980px">
-    <h2 id="shotTitle">Attendance screenshot</h2>
+    <h2 id="shotTitle">Attendance screenshots</h2>
     <p class="stats" id="shotInfo"></p>
     <p class="stats" id="shotStatus" aria-live="polite"></p>
-    <div style="overflow:auto;max-height:68vh"><img id="shotImg" alt="Attendance screenshot" hidden style="display:block;max-width:100%;height:auto"></div>
+    <div id="shotList" style="overflow:auto;max-height:70vh"></div>
     <div class="mActions">
-      <button class="ghost" id="shotDownload" type="button" hidden>Download</button>
-      <button class="ghost adminonly" id="shotReplace" type="button">Replace</button>
-      <button class="ghost adminonly" id="shotDelete" type="button">Delete</button>
+      <button class="ghost adminonly" id="shotAddMore" type="button">Add more</button>
       <button class="ghost" id="shotClose" type="button">Close</button>
     </div>
   </div>
 </div>
 <div class="modal" id="saModal" hidden role="dialog" aria-modal="true" aria-labelledby="saTitle">
   <div class="modalbox">
-    <h2 id="saTitle">Add a screenshot to a boss</h2>
+    <h2 id="saTitle">Add screenshots to a boss</h2>
     <label for="saBossSel" class="hint">Boss</label>
     <select id="saBossSel"></select>
     <div class="drop" id="saDrop" tabindex="0">
-      Paste a screenshot (Ctrl+V), drop an image here, or
-      <button class="ghost small" id="saPick" type="button">choose a file</button>
-      <input id="saFile" type="file" accept="image/*" hidden>
+      Paste screenshots (Ctrl+V), drop images here, or
+      <button class="ghost small" id="saPick" type="button">choose files</button>
+      <input id="saFile" type="file" accept="image/*" multiple hidden>
     </div>
-    <img id="saPreview" alt="Screenshot preview" hidden>
+    <div class="thumbs" id="saThumbs"></div>
     <p class="stats" id="saStatus" aria-live="polite"></p>
     <div class="mActions">
       <button id="saSave" type="button" hidden>Save screenshot</button>
@@ -336,11 +340,11 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
       '<span class="dt">' + (b.date ? longDate(b.date) : "no date") + '</span>';
   }
   function bossButtons(b) {
-    var h = "";
-    if (CLOUD && b.shot) h += '<button class="ghost small" data-act="viewShot" data-id="' + b.id + '">View screenshot</button> ';
+    var h = "", n = shotIdsOf(b).length;
+    if (CLOUD && n) h += '<button class="ghost small" data-act="viewShot" data-id="' + b.id + '">' + (n > 1 ? "View screenshots (" + n + ")" : "View screenshot") + '</button> ';
     if (!canEdit) return h;
-    return h + '<button class="ghost small" data-act="import" data-id="' + b.id + '">Import screenshot</button> ' +
-      (CLOUD && !b.shot ? '<button class="ghost small" data-act="addShot" data-id="' + b.id + '">Add screenshot</button> ' : "") +
+    return h + '<button class="ghost small" data-act="import" data-id="' + b.id + '">Import screenshots</button> ' +
+      (CLOUD ? '<button class="ghost small" data-act="addShot" data-id="' + b.id + '">Add screenshots</button> ' : "") +
       '<button class="ghost small" data-act="editBoss" data-id="' + b.id + '">Edit</button> ' +
       '<button class="ghost small" data-act="delBoss" data-id="' + b.id + '" aria-label="Delete boss ' + esc(b.name) + '">✕</button>';
   }
@@ -477,7 +481,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
       if (!bo || !window.confirm("Delete boss \"" + bo.name + "\" and its attendance?")) return;
       state.bosses = state.bosses.filter(function (x) { return x.id !== id; });
       Object.keys(state.marks).forEach(function (k) { if (k.split("|")[1] === id) delete state.marks[k]; });
-      if (bo.shot) removeShotDoc(id);
+      removeBossShots(bo);
     }
     if (act === "editBoss") {
       var eb = state.bosses.filter(function (x) { return x.id === id; })[0];
@@ -556,14 +560,14 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
   });
   $("reset").addEventListener("click", function () {
     if (!window.confirm("Delete ALL players, bosses and check marks?")) return;
-    state.bosses.forEach(function (b) { if (b.shot) removeShotDoc(b.id); });
+    state.bosses.forEach(removeBossShots);
     state = { players: [], bosses: [], marks: {}, weekStart: state.weekStart, view: state.view, week: "latest", typeFilter: state.typeFilter };
     save(); render();
   });
 
 
   /* ---------- Screenshot import (OCR runs in the browser) ---------- */
-  var imp = { bossId: null, matches: [], extras: [], token: 0, busy: false };
+  var imp = { bossId: null, matches: [], extras: [], token: 0, busy: false, items: [] };
   var TESS_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
 
   function loadTesseract() {
@@ -690,43 +694,68 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
 
   function setStatus(t) { $("status").textContent = t; }
 
+  function clearImpItems() { imp.items.forEach(function (it) { URL.revokeObjectURL(it.url); }); imp.items = []; }
+  function renderImpThumbs() { $("thumbs").innerHTML = thumbsHtml(imp.items, "data-rm"); }
   function openImport(bossId) {
     var b = state.bosses.filter(function (x) { return x.id === bossId; })[0];
     if (!b) return;
-    imp.bossId = bossId; imp.matches = []; imp.extras = []; imp.token++; imp.busy = false; imp.file = null;
-    $("saveShotRow").hidden = true;
+    imp.bossId = bossId; imp.matches = []; imp.extras = []; imp.token++; imp.busy = false;
+    clearImpItems(); renderImpThumbs();
     $("mBossSel").innerHTML = state.bosses.slice().sort(function (p1, p2) { return (p2.date || "").localeCompare(p1.date || ""); }).map(function (x) {
       return '<option value="' + x.id + '">' + esc(x.type + " · " + x.name + (x.date ? " · " + x.date : "")) + '</option>';
     }).join("");
     $("mBossSel").value = bossId;
-    $("preview").hidden = true; $("results").innerHTML = ""; setStatus("");
+    $("results").innerHTML = ""; setStatus("");
+    $("saveShotRow").hidden = true;
     $("applyBtn").hidden = true; $("replaceRow").hidden = true; $("replaceMarks").checked = false;
     $("modal").hidden = false; $("drop").focus();
   }
-  function closeImport() { $("modal").hidden = true; imp.bossId = null; imp.token++; imp.busy = false; }
+  function closeImport() { $("modal").hidden = true; imp.bossId = null; imp.token++; imp.busy = false; clearImpItems(); }
 
-  function handleImageFile(file) {
-    if (!file || !/^image\//.test(file.type)) { setStatus("Please choose an image file."); return; }
-    if (imp.busy) return;
+  function loadImg(url) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      img.onload = function () { resolve(img); };
+      img.onerror = function () { reject(new Error("That image could not be opened.")); };
+      img.src = url;
+    });
+  }
+  function recomputeImport() {
+    var cands = [];
+    imp.items.forEach(function (it) { if (it.cands) cands = cands.concat(it.cands); });
+    var r = analyse(cands);
+    imp.matches = r.matches; imp.extras = r.extras;
+  }
+  async function handleImageFiles(files) {
+    var list = Array.prototype.filter.call(files || [], function (f) { return /^image\//.test(f.type); });
+    if (!list.length) { setStatus("Please choose image files."); return; }
+    if (imp.busy) { setStatus("Still reading the previous screenshots. Try again in a moment."); return; }
     var token = ++imp.token;
-    imp.busy = true; imp.matches = []; imp.extras = [];
+    imp.busy = true;
+    var fresh = list.map(function (f) { return { file: f, url: URL.createObjectURL(f), cands: null }; });
+    imp.items = imp.items.concat(fresh); renderImpThumbs();
+    $("saveShotRow").hidden = !(CLOUD && canEdit);
     $("results").innerHTML = ""; $("applyBtn").hidden = true; $("replaceRow").hidden = true;
-    var url = URL.createObjectURL(file), img = new Image();
-    img.onload = function () {
-      imp.file = file; $("saveShotRow").hidden = !(CLOUD && canEdit);
-      $("preview").src = url; $("preview").hidden = false;
-      recognize(img, function (t) { if (token === imp.token) setStatus(t); }).then(function (data) {
-        if (token !== imp.token) return;
-        var r = analyse(candidatesFrom(data));
-        imp.matches = r.matches; imp.extras = r.extras;
-        showResults();
-        setStatus(r.matches.length ? "Done. Review the names below, then click Apply check marks." : "Done, but no player names were recognised. Try a sharper or larger screenshot.");
-      }).catch(function (e) {
-        if (token === imp.token) setStatus((e && e.message) || "Something went wrong reading the screenshot.");
-      }).then(function () { if (token === imp.token) imp.busy = false; });
-    };
-    img.onerror = function () { setStatus("That image could not be opened."); imp.busy = false; };
-    img.src = url;
+    var failed = 0;
+    try {
+      for (var i = 0; i < fresh.length; i++) {
+        var prefix = fresh.length > 1 ? "Screenshot " + (i + 1) + " of " + fresh.length + ": " : "";
+        try {
+          var img = await loadImg(fresh[i].url);
+          var data = await recognize(img, function (t) { if (token === imp.token) setStatus(prefix + t); });
+          if (token !== imp.token) return;
+          fresh[i].cands = candidatesFrom(data);
+        } catch (e) {
+          if (token !== imp.token) return;
+          failed++; setStatus((e && e.message) || "Something went wrong reading a screenshot.");
+        }
+      }
+      if (token !== imp.token) return;
+      recomputeImport(); showResults();
+      setStatus(imp.matches.length
+        ? "Done. Review the names below, then click Apply check marks." + (failed ? " " + failed + " screenshot(s) could not be read." : "")
+        : "Done, but no player names were recognised. Try sharper or larger screenshots.");
+    } finally { if (token === imp.token) imp.busy = false; }
   }
 
   $("mBossSel").addEventListener("change", function () { imp.bossId = $("mBossSel").value; });
@@ -740,16 +769,26 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
     openImport(pool[0].id);
   });
   $("pickBtn").addEventListener("click", function () { $("imgFile").click(); });
-  $("imgFile").addEventListener("change", function (e) { handleImageFile(e.target.files[0]); e.target.value = ""; });
+  $("imgFile").addEventListener("change", function (e) { handleImageFiles(e.target.files); e.target.value = ""; });
+  $("thumbs").addEventListener("click", function (e) {
+    var b = e.target.closest("button[data-rm]");
+    if (!b || imp.busy) return;
+    var it = imp.items.splice(Number(b.getAttribute("data-rm")), 1)[0];
+    if (it) URL.revokeObjectURL(it.url);
+    renderImpThumbs();
+    if (imp.items.length) { recomputeImport(); showResults(); setStatus("Updated. Review the names below."); }
+    else { imp.matches = []; imp.extras = []; $("results").innerHTML = ""; $("applyBtn").hidden = true; $("replaceRow").hidden = true; $("saveShotRow").hidden = true; setStatus(""); }
+  });
   $("closeBtn").addEventListener("click", closeImport);
   $("modal").addEventListener("click", function (e) { if (e.target === $("modal")) closeImport(); });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !$("modal").hidden) closeImport(); });
   document.addEventListener("paste", function (e) {
     if ($("modal").hidden) return;
-    var items = (e.clipboardData && e.clipboardData.items) || [];
+    var items = (e.clipboardData && e.clipboardData.items) || [], got = [];
     for (var i = 0; i < items.length; i++) {
-      if (items[i].type.indexOf("image") === 0) { e.preventDefault(); handleImageFile(items[i].getAsFile()); return; }
+      if (items[i].type.indexOf("image") === 0) got.push(items[i].getAsFile());
     }
+    if (got.length) { e.preventDefault(); handleImageFiles(got); }
   });
   ["dragenter", "dragover"].forEach(function (ev) {
     $("modal").addEventListener(ev, function (e) { e.preventDefault(); $("drop").classList.add("over"); });
@@ -758,7 +797,7 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
     $("modal").addEventListener(ev, function (e) { e.preventDefault(); $("drop").classList.remove("over"); });
   });
   $("modal").addEventListener("drop", function (e) {
-    if (e.dataTransfer && e.dataTransfer.files.length) handleImageFile(e.dataTransfer.files[0]);
+    if (e.dataTransfer && e.dataTransfer.files.length) handleImageFiles(e.dataTransfer.files);
   });
 
   $("results").addEventListener("click", function (e) {
@@ -780,16 +819,23 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
       Object.keys(state.marks).forEach(function (k) { if (k.split("|")[1] === imp.bossId) delete state.marks[k]; });
     }
     Array.prototype.forEach.call(boxes, function (el) { state.marks[mk(el.getAttribute("data-pid"), imp.bossId)] = true; });
-    var shotBoss = imp.bossId, shotSrc = (!$("saveShotRow").hidden && $("saveShot").checked) ? imp.file : null;
+    var shotBoss = imp.bossId, shotFiles = (!$("saveShotRow").hidden && $("saveShot").checked) ? imp.items.map(function (it) { return it.file; }) : [];
     save(); closeImport(); rerender();
-    if (shotSrc) saveShot(shotBoss, shotSrc);
+    if (shotFiles.length) saveShots(shotBoss, shotFiles);
   });
 
-  /* ---------- Screenshots stored with each boss ---------- */
+  /* ---------- Screenshots stored with each boss (several per boss) ---------- */
   var shotCache = {}, shotView = { id: null };
+  function shotIdsOf(b) { return Array.isArray(b.shotIds) ? b.shotIds : (b.shot ? [b.id] : []); }
+  function bossById(id) { return state.bosses.filter(function (x) { return x.id === id; })[0]; }
   function shotError(err, verb) {
     if (err && err.code === "permission-denied") return "Online storage refused it. The \"shots\" rule is probably not added to Firestore yet.";
     return "The screenshot could not be " + verb + ". " + ((err && err.message) || "");
+  }
+  function thumbsHtml(items, attr) {
+    return items.map(function (it, i) {
+      return '<div class="thumb"><img src="' + it.url + '" alt="Screenshot ' + (i + 1) + '"><button class="ghost small" type="button" ' + attr + '="' + i + '" aria-label="Remove screenshot ' + (i + 1) + '">✕</button></div>';
+    }).join("");
   }
   function compressImage(file) {
     return new Promise(function (resolve, reject) {
@@ -812,100 +858,147 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
       img.src = url;
     });
   }
-  function bossById(id) { return state.bosses.filter(function (x) { return x.id === id; })[0]; }
 
-  async function saveShot(bossId, file) {
-    var b = bossById(bossId);
-    if (!b) return false;
-    if (!CLOUD || !cloud.ready || !canEdit) { window.alert("Screenshots can only be saved while signed in as admin on the online version."); return false; }
-    try {
-      var r = await compressImage(file), fs = cloud.fs;
-      await fs.setDoc(fs.doc(cloud.db, "shots", bossId), { img: r.data, w: r.w, h: r.h, ts: Date.now() });
-      shotCache[bossId] = r.data;
-      b.shot = true; save(); rerender();
-      return true;
-    } catch (err) {
-      window.alert(shotError(err, "saved"));
-      return false;
+  /* Saves each file as its own record; resolves to a list of true/false, one per file. */
+  async function saveShots(bossId, files) {
+    var flags = files.map(function () { return false; });
+    if (!bossById(bossId)) return flags;
+    if (!CLOUD || !cloud.ready || !canEdit) { window.alert("Screenshots can only be saved while signed in as admin on the online version."); return flags; }
+    var fs = cloud.fs, added = [], lastErr = null;
+    for (var i = 0; i < files.length; i++) {
+      try {
+        var r = await compressImage(files[i]), sid = uid();
+        await fs.setDoc(fs.doc(cloud.db, "shots", sid), { boss: bossId, img: r.data, w: r.w, h: r.h, ts: Date.now() });
+        shotCache[sid] = r.data; added.push(sid); flags[i] = true;
+      } catch (err) { lastErr = err; }
     }
+    var b = bossById(bossId);
+    if (added.length && b) {
+      b.shotIds = shotIdsOf(b).concat(added); delete b.shot;
+      save(); rerender();
+    }
+    if (lastErr) window.alert(shotError(lastErr, "saved") + (added.length ? " (" + added.length + " of " + files.length + " were saved.)" : ""));
+    return flags;
   }
-  function removeShotDoc(bossId) {
-    delete shotCache[bossId];
-    if (CLOUD && cloud.ready) { try { cloud.fs.deleteDoc(cloud.fs.doc(cloud.db, "shots", bossId)).catch(function () {}); } catch (e) {} }
+  function removeShotDoc(docId) {
+    delete shotCache[docId];
+    if (CLOUD && cloud.ready) { try { cloud.fs.deleteDoc(cloud.fs.doc(cloud.db, "shots", docId)).catch(function () {}); } catch (e) {} }
   }
+  function removeBossShots(b) { shotIdsOf(b).forEach(removeShotDoc); }
 
   async function openShot(id) {
     var b = bossById(id);
     if (!b) return;
+    var ids = shotIdsOf(b);
     shotView.id = id;
-    $("shotInfo").textContent = b.type + " · " + b.name + (b.date ? " · " + b.date : "");
-    $("shotImg").hidden = true; $("shotDownload").hidden = true;
-    $("shotStatus").textContent = "Loading…";
+    $("shotInfo").textContent = b.type + " · " + b.name + (b.date ? " · " + b.date : "") + (ids.length > 1 ? " · " + ids.length + " screenshots" : "");
+    $("shotStatus").textContent = ids.length ? "" : "No screenshots are saved for this boss.";
+    $("shotList").innerHTML = ids.map(function (sid, i) {
+      return '<figure class="shotfig"><figcaption><span>Screenshot ' + (i + 1) + ' of ' + ids.length + '</span><span>' +
+        '<button class="ghost small" type="button" data-sdl="' + sid + '">Download</button> ' +
+        '<button class="ghost small adminonly" type="button" data-sdel="' + sid + '">Delete</button></span></figcaption>' +
+        '<img id="shotImg-' + sid + '" alt="Attendance screenshot ' + (i + 1) + '" hidden><p class="stats" id="shotMsg-' + sid + '">Loading…</p></figure>';
+    }).join("");
     $("shotModal").hidden = false;
-    try {
-      var data = shotCache[id];
-      if (!data) {
-        var fs = cloud.fs, snap = await fs.getDoc(fs.doc(cloud.db, "shots", id));
-        if (!snap.exists()) throw new Error("not found");
-        data = snap.data().img; shotCache[id] = data;
+    await Promise.all(ids.map(async function (sid) {
+      try {
+        var data = shotCache[sid];
+        if (!data) {
+          var fs = cloud.fs, snap = await fs.getDoc(fs.doc(cloud.db, "shots", sid));
+          if (!snap.exists()) throw new Error("not found");
+          data = snap.data().img; shotCache[sid] = data;
+        }
+        if (shotView.id !== id) return;
+        var el = $("shotImg-" + sid), m = $("shotMsg-" + sid);
+        if (!el) return;
+        el.src = data; el.hidden = false; m.hidden = true;
+      } catch (err) {
+        if (shotView.id !== id) return;
+        var m2 = $("shotMsg-" + sid);
+        if (m2) m2.textContent = (err && err.code === "permission-denied") ? "This screenshot could not be loaded." : "This screenshot was not found.";
       }
-      if (shotView.id !== id) return;
-      $("shotImg").src = data; $("shotImg").hidden = false; $("shotDownload").hidden = false;
-      $("shotStatus").textContent = "";
-    } catch (err) {
-      if (shotView.id !== id) return;
-      $("shotStatus").textContent = (err && err.code === "permission-denied") ? "This screenshot could not be loaded." : "No screenshot was found for this boss.";
-    }
+    }));
   }
   function closeShot() { $("shotModal").hidden = true; shotView.id = null; }
 
   $("shotClose").addEventListener("click", closeShot);
   $("shotModal").addEventListener("click", function (e) { if (e.target === $("shotModal")) closeShot(); });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !$("shotModal").hidden) closeShot(); });
-  $("shotReplace").addEventListener("click", function () { var id = shotView.id; closeShot(); if (id) openAddShot(id); });
+  $("shotAddMore").addEventListener("click", function () { var id = shotView.id; closeShot(); if (id) openAddShot(id); });
+  $("shotList").addEventListener("click", function (e) {
+    var b = bossById(shotView.id);
+    if (!b) return;
+    var dl = e.target.closest("button[data-sdl]"), del = e.target.closest("button[data-sdel]");
+    if (dl) {
+      var sid = dl.getAttribute("data-sdl"), src = shotCache[sid];
+      if (!src) return;
+      var a = document.createElement("a");
+      a.href = src;
+      a.download = "attendance-" + (b.date || "nodate") + "-" + b.type.replace(/\s+/g, "") + "-" + b.name.replace(/[^\w-]+/g, "_") + "-" + (shotIdsOf(b).indexOf(sid) + 1) + ".jpg";
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+    if (del && canEdit) {
+      if (!window.confirm("Delete this screenshot?")) return;
+      var gone = del.getAttribute("data-sdel");
+      removeShotDoc(gone);
+      var left = shotIdsOf(b).filter(function (x) { return x !== gone; });
+      delete b.shot;
+      if (left.length) b.shotIds = left; else delete b.shotIds;
+      save(); rerender();
+      if (left.length) openShot(b.id); else closeShot();
+    }
+  });
 
-  /* Add / replace a screenshot: paste, drag and drop, or choose a file */
-  var sa = { bossId: null, file: null, url: null, busy: false };
-  function saHasShot() { var b = bossById(sa.bossId); return !!(b && b.shot); }
-  function saNote() {
-    if (!sa.file) return "";
-    return saHasShot() ? "This boss already has a screenshot. Saving will replace it." : "Ready. Click Save screenshot.";
+  /* Add screenshots: paste, drag and drop, or choose files (several at once) */
+  var sa = { bossId: null, items: [], busy: false };
+  function saClear() { sa.items.forEach(function (it) { URL.revokeObjectURL(it.url); }); sa.items = []; }
+  function saRender() {
+    $("saThumbs").innerHTML = thumbsHtml(sa.items, "data-sarm");
+    $("saSave").hidden = !sa.items.length;
+    $("saSave").textContent = sa.items.length > 1 ? "Save " + sa.items.length + " screenshots" : "Save screenshot";
+    var b = bossById(sa.bossId), n = b ? shotIdsOf(b).length : 0;
+    $("saStatus").textContent = !sa.items.length ? "" :
+      (n ? "This boss already has " + n + " saved. These will be added to them." : "Ready. Click Save to store " + (sa.items.length > 1 ? "them" : "it") + " with this boss.");
   }
   function openAddShot(bossId) {
     if (!bossById(bossId)) return;
-    sa.bossId = bossId; sa.file = null; sa.busy = false;
-    if (sa.url) { URL.revokeObjectURL(sa.url); sa.url = null; }
+    sa.bossId = bossId; sa.busy = false; saClear();
     $("saBossSel").innerHTML = state.bosses.slice().sort(function (p1, p2) { return (p2.date || "").localeCompare(p1.date || ""); }).map(function (x) {
-      return '<option value="' + x.id + '">' + esc(x.type + " · " + x.name + (x.date ? " · " + x.date : "") + (x.shot ? " (has a screenshot)" : "")) + '</option>';
+      var n = shotIdsOf(x).length;
+      return '<option value="' + x.id + '">' + esc(x.type + " · " + x.name + (x.date ? " · " + x.date : "") + (n ? " (" + n + " saved)" : "")) + '</option>';
     }).join("");
     $("saBossSel").value = bossId;
-    $("saPreview").hidden = true; $("saSave").hidden = true; $("saSave").disabled = false; $("saStatus").textContent = "";
+    $("saSave").disabled = false; saRender();
     $("saModal").hidden = false; $("saDrop").focus();
   }
-  function closeAddShot() {
-    $("saModal").hidden = true; sa.bossId = null; sa.file = null; sa.busy = false;
-    if (sa.url) { URL.revokeObjectURL(sa.url); sa.url = null; }
-  }
-  function chooseShotFile(file) {
+  function closeAddShot() { saClear(); $("saModal").hidden = true; sa.bossId = null; sa.busy = false; }
+  function addShotFiles(files) {
     if (sa.busy) return;
-    if (!file || !/^image\//.test(file.type)) { $("saStatus").textContent = "Please choose an image file."; return; }
-    if (sa.url) URL.revokeObjectURL(sa.url);
-    sa.file = file; sa.url = URL.createObjectURL(file);
-    $("saPreview").src = sa.url; $("saPreview").hidden = false; $("saSave").hidden = false;
-    $("saStatus").textContent = saNote();
+    var imgs = Array.prototype.filter.call(files || [], function (f) { return /^image\//.test(f.type); });
+    if (!imgs.length) { $("saStatus").textContent = "Please choose image files."; return; }
+    imgs.forEach(function (f) { sa.items.push({ file: f, url: URL.createObjectURL(f) }); });
+    saRender();
   }
-  $("saBossSel").addEventListener("change", function () { sa.bossId = $("saBossSel").value; $("saStatus").textContent = saNote(); });
+  $("saBossSel").addEventListener("change", function () { sa.bossId = $("saBossSel").value; saRender(); });
   $("saPick").addEventListener("click", function () { $("saFile").click(); });
-  $("saFile").addEventListener("change", function (e) { chooseShotFile(e.target.files[0]); e.target.value = ""; });
+  $("saFile").addEventListener("change", function (e) { addShotFiles(e.target.files); e.target.value = ""; });
+  $("saThumbs").addEventListener("click", function (e) {
+    var b = e.target.closest("button[data-sarm]");
+    if (!b || sa.busy) return;
+    var it = sa.items.splice(Number(b.getAttribute("data-sarm")), 1)[0];
+    if (it) URL.revokeObjectURL(it.url);
+    saRender();
+  });
   $("saClose").addEventListener("click", closeAddShot);
   $("saModal").addEventListener("click", function (e) { if (e.target === $("saModal")) closeAddShot(); });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !$("saModal").hidden) closeAddShot(); });
   document.addEventListener("paste", function (e) {
     if ($("saModal").hidden) return;
-    var items = (e.clipboardData && e.clipboardData.items) || [];
+    var items = (e.clipboardData && e.clipboardData.items) || [], got = [];
     for (var i = 0; i < items.length; i++) {
-      if (items[i].type.indexOf("image") === 0) { e.preventDefault(); chooseShotFile(items[i].getAsFile()); return; }
+      if (items[i].type.indexOf("image") === 0) got.push(items[i].getAsFile());
     }
+    if (got.length) { e.preventDefault(); addShotFiles(got); }
   });
   ["dragenter", "dragover"].forEach(function (ev) {
     $("saModal").addEventListener(ev, function (e) { e.preventDefault(); $("saDrop").classList.add("over"); });
@@ -914,30 +1007,19 @@ var ADMIN_EMAILS = ["nfs.pdm13@gmail.com"];
     $("saModal").addEventListener(ev, function (e) { e.preventDefault(); $("saDrop").classList.remove("over"); });
   });
   $("saModal").addEventListener("drop", function (e) {
-    if (e.dataTransfer && e.dataTransfer.files.length) chooseShotFile(e.dataTransfer.files[0]);
+    if (e.dataTransfer && e.dataTransfer.files.length) addShotFiles(e.dataTransfer.files);
   });
   $("saSave").addEventListener("click", async function () {
-    if (!sa.file || !sa.bossId || sa.busy) return;
+    if (!sa.items.length || !sa.bossId || sa.busy) return;
     sa.busy = true; $("saSave").disabled = true; $("saStatus").textContent = "Saving…";
-    var ok = await saveShot(sa.bossId, sa.file);
-    sa.busy = false;
-    if (ok) closeAddShot(); else { $("saSave").disabled = false; $("saStatus").textContent = "Not saved. You can try again."; }
+    var items = sa.items.slice(), flags = await saveShots(sa.bossId, items.map(function (it) { return it.file; }));
+    sa.busy = false; $("saSave").disabled = false;
+    if (flags.every(Boolean)) { closeAddShot(); return; }
+    items.forEach(function (it, i) {
+      if (flags[i]) { URL.revokeObjectURL(it.url); var k = sa.items.indexOf(it); if (k !== -1) sa.items.splice(k, 1); }
+    });
+    saRender(); $("saStatus").textContent = "Some screenshots were not saved. You can try again.";
   });
-  $("shotDelete").addEventListener("click", function () {
-    var b = bossById(shotView.id);
-    if (!b || !window.confirm("Delete the saved screenshot for " + b.name + "?")) return;
-    removeShotDoc(b.id);
-    delete b.shot;
-    save(); closeShot(); rerender();
-  });
-  $("shotDownload").addEventListener("click", function () {
-    var b = bossById(shotView.id), src = shotCache[shotView.id];
-    if (!b || !src) return;
-    var a = document.createElement("a");
-    a.href = src; a.download = "attendance-" + (b.date || "nodate") + "-" + b.type.replace(/\s+/g, "") + "-" + b.name.replace(/[^\w-]+/g, "_") + ".jpg";
-    document.body.appendChild(a); a.click(); a.remove();
-  });
-
 
   /* ---------- Online sync (Firebase) ---------- */
   function canon(v) {
